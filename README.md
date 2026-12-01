@@ -29,26 +29,9 @@ src/main/java/com/project/
 
 ## Diagrama de la base de dades
 
-```
-┌──────────────┐        ┌──────────────────┐        ┌──────────────┐
-│  employees   │        │ employee_project │        │   projects   │
-├──────────────┤        ├──────────────────┤        ├──────────────┤
-│ employeeId PK│◄───────│ employee_id  FK  │        │ projectId PK │
-│ firstName    │        │ project_id   FK  │───────►│ name (UNIQUE)│
-│ lastName     │        └──────────────────┘        │ description  │
-│ salary       │                                    │ status       │
-└──────────────┘                                    └──────────────┘
-       ▲
-       │        ┌──────────────────┐
-       │        │     contacts     │
-       │        ├──────────────────┤
-       │        │ contactId     PK │
-       └────────│ employee_id   FK │
-                │ contactType      │
-                │ contact_value    │
-                │ description      │
-                └──────────────────┘
-```
+![Esquema de la BD](doc/esquema-bd.svg)
+
+L'esquema és a la carpeta `doc` en tres formats: `esquema-bd.mmd` (font Mermaid, per modificar-lo), `esquema-bd.svg` i `esquema-bd.png`. Correspon a les taules que genera Hibernate amb SQLite. Fixa't que la taula pont té una clau primària composta (`employee_id`, `project_id`): per això una mateixa assignació no es pot repetir.
 
 La taula pont no és una entitat: la crea i la gestiona Hibernate a partir de `@JoinTable`.
 Amb SQLite, Hibernate crea les columnes de clau forana però no les restriccions; amb MySQL sí.

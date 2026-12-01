@@ -1,0 +1,34 @@
+---
+title: Esquema de la BD - Hibernate JPA Many To Many
+---
+erDiagram
+    employees ||--o{ contacts : "té (1:N)"
+    employees ||--o{ employee_project : "participa (N:M)"
+    projects ||--o{ employee_project : "té assignats (N:M)"
+
+    employees {
+        integer employeeId PK "autoincrement"
+        varchar(100) firstName "NOT NULL"
+        varchar(100) lastName "NOT NULL"
+        integer salary
+    }
+
+    contacts {
+        integer contactId PK "autoincrement"
+        varchar(50) contactType "NOT NULL"
+        varchar(255) contact_value "NOT NULL"
+        varchar(255) description
+        bigint employee_id FK "NOT NULL -> employees"
+    }
+
+    projects {
+        integer projectId PK "autoincrement"
+        varchar(100) name UK "NOT NULL"
+        varchar(500) description
+        varchar(20) status "NOT NULL, CHECK PLANIFICAT, ACTIU, COMPLETAT"
+    }
+
+    employee_project {
+        bigint employee_id PK, FK "-> employees"
+        bigint project_id PK, FK "-> projects"
+    }
