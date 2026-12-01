@@ -3,267 +3,151 @@ package com.project.domain;
 import jakarta.persistence.*;
 import java.io.Serializable;
 import java.util.HashSet;
-import java.util.Objects;
 import java.util.Set;
 
 /**
- * Entitat JPA que representa un empleat.
- * 
- * CONCEPTES CLAU D'AQUESTA ENTITAT:
- * - És el costat "propietari" de la relació ManyToMany amb Project (té @JoinTable)
- * - És el costat "invers" de la relació OneToMany amb Contact (té mappedBy a Contact)
- * - Implements Serializable: Necessari per JPA/cache de segon nivell
+ * Entitat EMPLOYEE (empleat).
+ *
+ * Participa en dues relacions bidireccionals:
+ * - 1:N amb Contact  -> Employee és el costat INVERS (mappedBy). La FK és a la taula contacts.
+ * - N:M amb Project  -> Employee és el costat PROPIETARI (@JoinTable). Gestiona la taula pont.
+ *
+ * Les anotacions són de JPA (jakarta.persistence); qui les llegeix i genera el SQL és Hibernate.
  */
 @Entity
 @Table(name = "employees")
 public class Employee implements Serializable {
-    
-    // Constant per serialització
+
     private static final long serialVersionUID = 1L;
-    
-    /**
-     * Clau primària amb generació automàtica.
-     * Utilitzem Long (objecte) per detectar entitats noves (null abans de persistir).
-     */
+
+    // @Id + @GeneratedValue(IDENTITY): la BBDD genera la clau (autoincrement).
+    // Long (i no long): mentre l'entitat no s'ha desat, la clau és null.
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
-    @Column(name = "id")
-    private Long employeeId;  // CANVIAT: de long a Long
+    @Column(name = "employeeId")
+    private Long employeeId;
 
-    /**
-     * Dades bàsiques de l'empleat.
-     * nullable = false: camps obligatoris a nivell de BD (NOT NULL constraint)
-     */
-    @Column(nullable = false, length = 100)
+    // nullable = false -> la columna es crea amb NOT NULL.
+    @Column(name = "firstName", nullable = false, length = 100)
     private String firstName;
-    
-    @Column(nullable = false, length = 100)
+
+    @Column(name = "lastName", nullable = false, length = 100)
     private String lastName;
-    
-    /**
-     * Salari sense anotacions específiques.
-     * JPA mapeja automàticament int a INTEGER.
-     */
+
+    // Camp int: és el motiu pel qual cal hibernate.column_ordering_strategy=legacy amb SQLite.
+    @Column(name = "salary")
     private int salary;
 
-    /**
-     * RELACIÓ ONE-TO-MANY AMB CONTACT
-     * 
-     * @OneToMany: Un empleat té MOLTS contactes
-     *   - mappedBy = "employee": Indica que Contact.employee és la FK (Contact és propietari)
-     *   - cascade = CascadeType.ALL: Totes les operacions es propaguen als contactes
-     *     (PERSIST, MERGE, REMOVE, REFRESH, DETACH)
-     *   - fetch = FetchType.LAZY: RECOMANAT! Carrega contactes només quan s'accedeixen
-     *   - orphanRemoval = true: Si un Contact es treu del Set, s'elimina de la BD
-     *     (Un Contact sense Employee no té sentit en aquest model)
-     * 
-     * IMPORTANT: Inicialitzar sempre les col·leccions per evitar NullPointerException
-     */
-    @OneToMany(
-        mappedBy = "employee",        // Contact és el propietari (té la FK)
-        cascade = CascadeType.ALL,    // Operacions en cascada
-        fetch = FetchType.LAZY,       // CANVIAT: de EAGER a LAZY per rendiment
-        orphanRemoval = true          // Elimina contactes orfes
-    )
+    // RELACIÓ ONE-TO-MANY (un empleat té molts contactes). Costat INVERS:
+    // - mappedBy = "employee": la relació la mapeja el camp "employee" de Contact (propietari).
+    // - CascadeType.ALL + orphanRemoval: relació PARE-FILL. Un contacte no té sentit sense empleat.
+    // - LAZY és el valor per defecte de @OneToMany; l'escrivim perquè quedi clar.
+    @OneToMany(mappedBy = "employee", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private Set<Contact> contacts = new HashSet<>();
 
-    /**
-     * RELACIÓ MANY-TO-MANY AMB PROJECT
-     * 
-     * @ManyToMany: Molts empleats treballen en MOLTS projectes
-     *   - cascade: Només PERSIST i MERGE (MAI REMOVE en ManyToMany!)
-     *     Si eliminem un empleat, NO volem eliminar els projectes
-     *   - fetch = FetchType.LAZY: RECOMANAT per rendiment
-     * 
-     * @JoinTable: Defineix la TAULA INTERMÈDIA per la relació N:M
-     *   - name = "employee_project": Nom de la taula pont
-     *   - joinColumns: Columna que referencia AQUESTA entitat (Employee)
-     *   - inverseJoinColumns: Columna que referencia l'ALTRA entitat (Project)
-     * 
-     * Employee és el PROPIETARI de la relació perquè defineix @JoinTable.
-     * Project tindrà mappedBy = "projects".
-     */
-    @ManyToMany(
-        cascade = {CascadeType.PERSIST, CascadeType.MERGE},  // MAI CascadeType.REMOVE!
-        fetch = FetchType.LAZY  // CANVIAT: de EAGER a LAZY
-    )
+    // RELACIÓ MANY-TO-MANY (un empleat treballa en molts projectes i un projecte té molts empleats).
+    // Employee és el costat PROPIETARI perquè defineix @JoinTable:
+    // - name: nom de la taula pont (intermèdia).
+    // - joinColumns: columna que apunta a AQUESTA entitat (employees).
+    // - inverseJoinColumns: columna que apunta a l'ALTRA entitat (projects).
+    // CASCADE: només PERSIST i MERGE. MAI REMOVE ni ALL en un @ManyToMany:
+    //   esborrar un empleat esborraria els projectes, que són compartits amb altres empleats.
+    // Set (i no List): evita files duplicades a la taula pont i l'excepció MultipleBagFetchException.
+    @ManyToMany(cascade = {CascadeType.PERSIST, CascadeType.MERGE}, fetch = FetchType.LAZY)
     @JoinTable(
-        name = "employee_project",                           // Taula intermèdia
-        joinColumns = @JoinColumn(name = "employee_id"),     // FK a employees
-        inverseJoinColumns = @JoinColumn(name = "project_id") // FK a projects
+        name = "employee_project",
+        joinColumns = @JoinColumn(name = "employee_id"),
+        inverseJoinColumns = @JoinColumn(name = "project_id")
     )
     private Set<Project> projects = new HashSet<>();
 
-    /**
-     * Constructor per defecte - OBLIGATORI per JPA.
-     */
+    // Constructor sense arguments: obligatori, Hibernate crea els objectes amb reflexió.
     public Employee() {}
-    
-    /**
-     * Constructor amb paràmetres bàsics.
-     * No inclou ID (generat) ni col·leccions (s'afegeixen després).
-     */
+
     public Employee(String firstName, String lastName, int salary) {
         this.firstName = firstName;
         this.lastName = lastName;
         this.salary = salary;
     }
 
-    // ===================== GETTERS I SETTERS =====================
-    
-    public Long getEmployeeId() {  // CANVIAT: retorna Long
-        return employeeId;
-    }
+    // ═══════════════════════════════════════════════════════════════════
+    // GETTERS I SETTERS
+    // ═══════════════════════════════════════════════════════════════════
 
-    public void setEmployeeId(Long employeeId) {  // CANVIAT: rep Long
-        this.employeeId = employeeId;
-    }
+    public Long getEmployeeId() { return employeeId; }
+    public void setEmployeeId(Long employeeId) { this.employeeId = employeeId; }
+    public String getFirstName() { return firstName; }
+    public void setFirstName(String firstName) { this.firstName = firstName; }
+    public String getLastName() { return lastName; }
+    public void setLastName(String lastName) { this.lastName = lastName; }
+    public int getSalary() { return salary; }
+    public void setSalary(int salary) { this.salary = salary; }
 
-    public String getFirstName() {
-        return firstName;
-    }
+    // No hi ha setContacts() ni setProjects(): la col·lecció que gestiona Hibernate
+    // no se substitueix mai. Es modifica amb els mètodes d'ajuda de sota.
+    public Set<Contact> getContacts() { return contacts; }
+    public Set<Project> getProjects() { return projects; }
 
-    public void setFirstName(String firstName) {
-        this.firstName = firstName;
-    }
+    public String getFullName() { return firstName + " " + lastName; }
 
-    public String getLastName() {
-        return lastName;
-    }
+    // ═══════════════════════════════════════════════════════════════════
+    // MÈTODES D'AJUDA: mantenen sincronitzats ELS DOS costats de cada relació
+    // ═══════════════════════════════════════════════════════════════════
 
-    public void setLastName(String lastName) {
-        this.lastName = lastName;
-    }
-
-    public int getSalary() {
-        return salary;
-    }
-
-    public void setSalary(int salary) {
-        this.salary = salary;
-    }
-
-    public Set<Contact> getContacts() {
-        return contacts;
-    }
-
-    public void setContacts(Set<Contact> contacts) {
-        this.contacts = contacts;
-    }
-
-    public Set<Project> getProjects() {
-        return projects;
-    }
-
-    public void setProjects(Set<Project> projects) {
-        this.projects = projects;
-    }
-
-    // ===================== MÈTODES DE GESTIÓ DE RELACIONS =====================
-    
-    /**
-     * MÈTODES HELPER PER MANTENIR LA CONSISTÈNCIA BIDIRECCIONAL
-     * 
-     * IMPORTANT: En relacions bidireccionals, sempre hem d'actualitzar AMBDÓS costats!
-     * Si només afegim el Contact al Set però no fem contact.setEmployee(this),
-     * la relació no es persistirà correctament.
-     */
-    
-    /**
-     * Afegeix un contacte i manté la consistència bidireccional.
-     */
+    // 1:N -> contact.setEmployee(this) és el que fa que Hibernate escrigui la FK.
     public void addContact(Contact contact) {
         contacts.add(contact);
-        contact.setEmployee(this);  // CRÍTIC: Actualitzar l'altre costat!
+        contact.setEmployee(this);
     }
 
-    /**
-     * Elimina un contacte i trenca la relació bidireccional.
-     * Amb orphanRemoval=true, el Contact s'eliminarà de la BD.
-     */
+    // Amb orphanRemoval = true, el contacte tret s'esborra de la BBDD en fer commit.
     public void removeContact(Contact contact) {
         contacts.remove(contact);
-        contact.setEmployee(null);  // CRÍTIC: Trencar la relació!
+        contact.setEmployee(null);
     }
 
-    /**
-     * Afegeix un projecte i manté la consistència bidireccional ManyToMany.
-     */
+    // N:M -> projects.add(project) és el que fa que Hibernate escrigui la fila a la taula pont,
+    // perquè Employee és el propietari. La línia de Project només manté la memòria coherent.
     public void addProject(Project project) {
         projects.add(project);
-        project.getEmployees().add(this);  // CRÍTIC: Actualitzar l'altre costat!
+        project.getEmployees().add(this);
     }
 
-    /**
-     * Elimina un projecte i trenca la relació bidireccional.
-     */
     public void removeProject(Project project) {
         projects.remove(project);
-        project.getEmployees().remove(this);  // CRÍTIC: Trencar la relació!
+        project.getEmployees().remove(this);
     }
 
-    /**
-     * toString() amb gestió de relacions per evitar recursió infinita.
-     */
+    // Treu l'empleat de tots els seus projectes (es recorre una còpia per
+    // evitar ConcurrentModificationException).
+    public void removeAllProjects() {
+        for (Project project : new HashSet<>(projects)) {
+            removeProject(project);
+        }
+    }
+
+    // toString() SENSE col·leccions: en una relació bidireccional provocaria
+    // consultes inesperades (LAZY), LazyInitializationException o recursió infinita.
     @Override
     public String toString() {
-        StringBuilder sb = new StringBuilder();
-        sb.append(String.format("Employee[id=%d, name='%s %s', salary=%d", 
-            employeeId, firstName, lastName, salary));
-            
-        // Mostrem només informació bàsica dels contactes
-        if (contacts != null && !contacts.isEmpty()) {
-            sb.append(", contacts={");
-            boolean first = true;
-            for (Contact c : contacts) {
-                if (!first) sb.append(", ");
-                sb.append(String.format("%s: %s", c.getContactType(), c.getValue()));
-                first = false;
-            }
-            sb.append("}");
-        }
-        
-        // Mostrem només noms dels projectes (NO accedir a employees!)
-        if (projects != null && !projects.isEmpty()) {
-            sb.append(", projects={");
-            boolean first = true;
-            for (Project p : projects) {
-                if (!first) sb.append(", ");
-                sb.append(p.getName());  // Només el nom, NO p.getEmployees()!
-                first = false;
-            }
-            sb.append("}");
-        }
-        
-        sb.append("]");
-        return sb.toString();
+        return String.format("Employee [ID=%d, Nom=%s %s, Salari=%d]", employeeId, firstName, lastName, salary);
     }
 
-    /**
-     * EQUALS/HASHCODE - CORREGIT
-     * 
-     * Utilitzem firstName + lastName com a identificador de negoci.
-     * Alternativament, es podria generar un UUID al constructor.
-     */
+    // EQUALS i HASHCODE estables, basats en l'id:
+    // - Dues entitats són iguals si tenen el mateix id (una entitat sense id només és igual a ella mateixa).
+    // - hashCode constant: no canvia quan la BBDD assigna l'id, de manera que l'entitat
+    //   es pot desar en un Set abans i després de persistir-la.
+    // - instanceof (i no getClass()): Hibernate pot crear proxies, que són subclasses.
+    // - getEmployeeId() (i no el camp): en un proxy, el getter és el que retorna l'id real.
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
-        if (o == null || getClass() != o.getClass()) return false;
-        Employee employee = (Employee) o;
-        
-        // Si ambdós tenen ID, comparem per ID
-        if (this.employeeId != null && employee.employeeId != null) {
-            return Objects.equals(employeeId, employee.employeeId);
-        }
-        
-        // Si no, comparem per identificador de negoci
-        return Objects.equals(firstName, employee.firstName) &&
-               Objects.equals(lastName, employee.lastName);
+        if (!(o instanceof Employee other)) return false;
+        return employeeId != null && employeeId.equals(other.getEmployeeId());
     }
 
     @Override
     public int hashCode() {
-        // Utilitzem camps de negoci que no canvien
-        return Objects.hash(firstName, lastName);
+        return Employee.class.hashCode();
     }
 }

@@ -1,328 +1,177 @@
-# Exemple Hibernate JPA Many To Many (Gestió d'Empleats i Projectes)
+# Exemple Hibernate JPA Many To Many (Empleats, Contactes i Projectes)
 
-Aquest projecte és un exemple complet d'implementació de relacions JPA amb Hibernate, incloent relacions **One-to-Many** i **Many-to-Many** bidireccionals. Serveix com a referència per entendre els conceptes clau de persistència amb JPA.
+![Tests](https://github.com/jpala4-ieti/DAM-M0486-Tema2-JavaHibernateJPAManyToMany/actions/workflows/maven.yml/badge.svg)
+
+Exemple de relacions JPA amb Hibernate 7.4 i Java 21:
+
+- **Employee 1:N Contact**: relació pare-fill (`cascade = ALL`, `orphanRemoval = true`).
+- **Employee N:M Project**: relació molts a molts amb taula pont `employee_project`. **Employee és el propietari** (`@JoinTable`) i Project el costat invers (`mappedBy`).
+
+És la continuació de l'exemple [DAM-M0486-Tema2-JavaHibernateJPAOneToMany](https://github.com/jpala4-ieti/DAM-M0486-Tema2-JavaHibernateJPAOneToMany) i segueix les mateixes convencions.
 
 ---
 
 ## Organització del projecte
 
-### `com.project.domain`
-Conté les **entitats JPA** que representen els objectes del domini de negoci.
-
-| Entitat | Descripció | Relacions |
-|---------|------------|-----------|
-| **Employee** | Empleats de l'empresa (nom, cognom, salari) | `1:N` amb Contact, `N:M` amb Project |
-| **Contact** | Dades de contacte (email, telèfon, adreça) | `N:1` amb Employee |
-| **Project** | Projectes de l'empresa (nom, descripció, estat) | `N:M` amb Employee |
-
-### `com.project.dao` (Data Access Object)
-Conté la classe **`Manager`** que gestiona tot l'accés a dades:
-- Creació i configuració de la `SessionFactory`
-- Operacions CRUD per a cada entitat
-- Consultes HQL i SQL natives
-- Mètodes d'utilitat per formatejar resultats
-
-### `com.project.sqliteutils`
-Utilitats addicionals per inspeccionar la base de dades SQLite directament sense passar per Hibernate. Útil per verificar que les taules i relacions s'han creat correctament.
-
----
-
-## Diagrama de Relacions (Entitats)
-
 ```
-┌─────────────────┐       ┌─────────────────┐       ┌─────────────────┐
-│    Employee     │       │     Contact     │       │     Project     │
-├─────────────────┤       ├─────────────────┤       ├─────────────────┤
-│ employeeId (PK) │──┐    │ contactId (PK)  │       │ projectId (PK)  │
-│ firstName       │  │    │ contactType     │       │ name            │
-│ lastName        │  │    │ value           │       │ description     │
-│ salary          │  │    │ description     │       │ status          │
-│                 │  │    │ employee_id(FK) │◄──────│                 │
-│ contacts (Set)  │──┼───►│                 │       │ employees (Set) │
-│ projects (Set)  │──┼────┼─────────────────┼───────│                 │
-└─────────────────┘  │    └─────────────────┘       └─────────────────┘
-                     │                                      │
-                     │    ┌─────────────────┐               │
-                     │    │ employee_project│               │
-                     │    │  (Taula Pont)   │               │
-                     │    ├─────────────────┤               │
-                     └───►│ employee_id(FK) │               │
-                          │ project_id (FK) │◄──────────────┘
-                          └─────────────────┘
+src/main/java/com/project/
+├── Main.java                 # Exemple d'ús organitzat per fases
+├── domain/                   # Entitats JPA
+│   ├── Employee.java         # Propietari de la relació N:M
+│   ├── Project.java          # Costat invers de la relació N:M
+│   ├── Contact.java          # Propietari de la relació 1:N (té la FK)
+│   └── ProjectStatus.java    # Enum desat com a text (@Enumerated)
+├── dao/
+│   ├── Manager.java          # Accés a dades (CRUD, relacions i consultes HQL)
+│   └── ProjectHeadcount.java # DTO (record) per a una consulta amb GROUP BY
+└── sqliteutils/              # Utilitat per veure les taules de SQLite sense Hibernate
 ```
 
-### Tipus de Relacions
+## Diagrama de la base de dades
 
-| Relació | Tipus | Propietari | Descripció |
-|---------|-------|------------|------------|
-| Employee ↔ Contact | **OneToMany / ManyToOne** | Contact (té la FK) | Un empleat pot tenir múltiples contactes. Cada contacte pertany a un únic empleat. |
-| Employee ↔ Project | **ManyToMany** | Employee (té @JoinTable) | Un empleat pot treballar en múltiples projectes. Un projecte pot tenir múltiples empleats. |
+```
+┌──────────────┐        ┌──────────────────┐        ┌──────────────┐
+│  employees   │        │ employee_project │        │   projects   │
+├──────────────┤        ├──────────────────┤        ├──────────────┤
+│ employeeId PK│◄───────│ employee_id  FK  │        │ projectId PK │
+│ firstName    │        │ project_id   FK  │───────►│ name (UNIQUE)│
+│ lastName     │        └──────────────────┘        │ description  │
+│ salary       │                                    │ status       │
+└──────────────┘                                    └──────────────┘
+       ▲
+       │        ┌──────────────────┐
+       │        │     contacts     │
+       │        ├──────────────────┤
+       │        │ contactId     PK │
+       └────────│ employee_id   FK │
+                │ contactType      │
+                │ contact_value    │
+                │ description      │
+                └──────────────────┘
+```
 
----
-
-## Conceptes Clau Implementats
-
-### 1. Anotacions JPA Principals
-- `@Entity` - Marca una classe com a entitat persistible
-- `@Table` - Configura el nom de la taula
-- `@Id` i `@GeneratedValue` - Clau primària amb generació automàtica
-- `@Column` - Configuració de columnes (nullable, length, etc.)
-
-### 2. Relacions
-- `@OneToMany` / `@ManyToOne` - Relació un a molts
-- `@ManyToMany` - Relació molts a molts
-- `@JoinColumn` - Columna de clau forana
-- `@JoinTable` - Taula intermèdia per a relacions N:M
-
-### 3. Atributs de Relació
-- **`mappedBy`**: Indica el costat invers (no propietari) de la relació
-- **`cascade`**: Operacions que es propaguen a les entitats relacionades
-- **`fetch`**: Estratègia de càrrega (LAZY vs EAGER)
-- **`orphanRemoval`**: Elimina entitats òrfenes automàticament
-
-### 4. Consistència Bidireccional
-Els mètodes helper (`addContact()`, `removeProject()`, etc.) mantenen sincronitzats ambdós costats de les relacions bidireccionals.
+La taula pont no és una entitat: la crea i la gestiona Hibernate a partir de `@JoinTable`.
+Amb SQLite, Hibernate crea les columnes de clau forana però no les restriccions; amb MySQL sí.
 
 ---
 
-## Compilació i Execució
+## Conceptes clau
 
-Cal tenir **Maven** instal·lat per compilar el projecte.
+| Concepte | On es veu | Per què |
+|---|---|---|
+| Costat propietari | `Employee.projects` amb `@JoinTable` | Hibernate **només** mira aquest costat per escriure la taula pont |
+| Costat invers | `Project.employees` amb `mappedBy` | Afegir només aquí **no es desa** (hi ha un test que ho demostra) |
+| Mètodes d'ajuda | `addProject`, `removeProject`, `addContact`... | Mantenen els dos costats sincronitzats en memòria |
+| Cascades en N:M | `PERSIST` i `MERGE`, **mai** `REMOVE` ni `ALL` | Esborrar un empleat no ha d'esborrar projectes compartits |
+| Esborrar el costat invers | `Manager.deleteProject` | Cal desvincular el projecte dels empleats abans d'esborrar-lo |
+| `Set` i no `List` | Totes les col·leccions | Sense duplicats a la taula pont i sense `MultipleBagFetchException` |
+| LAZY + `JOIN FETCH` | `getEmployeeWithProjects`, `findAllEmployeesWithProjects` | Evita `LazyInitializationException` i el problema N+1 |
+| `equals`/`hashCode` per id | Totes les entitats | `hashCode` constant: l'entitat es troba al `Set` abans i després de desar-la |
+| `@Enumerated(STRING)` | `Project.status` | Es desa el text (`ACTIU`), no la posició |
 
-### Neteja i compilació bàsica
+### Mètodes del Manager
+
+| Tipus | Mètodes |
+|---|---|
+| Crear | `addEmployee`, `addProject`, `addContactToEmployee` |
+| Actualitzar | `updateEmployee`, `updateProject`, `updateContact` |
+| Relació N:M | `assignEmployeeToProject`, `unassignEmployeeFromProject`, `updateEmployeeProjects` |
+| Llegir | `findAll`, `findById`, `getEmployeeWithProjects`, `getEmployeeWithContactsAndProjects`, `getProjectWithEmployees`, `findAllEmployeesWithProjects`, `findAllProjectsWithEmployees` |
+| Consultes HQL | `findEmployeesByProjectName`, `findEmployeesByContactType`, `findContactsByEmployeeAndType`, `findProjectsByStatus`, `findEmployeesWithoutProjects`, `findColleagues`, `countEmployeesPerProject` |
+| Esborrar | `deleteEmployee`, `deleteProject`, `removeContactFromEmployee` |
+
+Criteri d'errors: actualitzar o esborrar un id inexistent retorna `false`; crear una relació amb una entitat inexistent llança `IllegalArgumentException` i la transacció fa *rollback*.
+
+---
+
+## Compilació i execució
+
 ```bash
-mvn clean          # Neteja fitxers generats
-mvn compile        # Compila el projecte
-mvn test           # Executa els tests (si n'hi ha)
-mvn package        # Genera el JAR
+mvn clean compile
 ```
 
-### Execució amb script (Recomanat)
-Aquests scripts configuren automàticament les opcions de Java necessàries (`--add-opens`).
-
+### Execució amb script (recomanat)
 **Windows (PowerShell):**
 ```bash
 .\run.ps1 com.project.Main
+.\run.ps1 com.project.sqliteutils.MainSQLite
 ```
-
 **Linux/macOS:**
 ```bash
 ./run.sh com.project.Main
+./run.sh com.project.sqliteutils.MainSQLite
 ```
 
-### Altres mètodes d'execució
-
-#### 1. Execució amb Maven (mvn exec)
+### Execució directa amb java (jar package)
+`mvn clean package` genera un jar únic amb totes les dependències:
 ```bash
-mvn exec:java -q "-Dexec.mainClass=com.project.Main"
+mvn clean package
+java --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED -jar target/hibernate-jpa-many-to-many-1.0.0.jar
 ```
 
-Per executar la utilitat SQLite i veure les taules creades:
+---
+
+## Tests
+
+Els tests fan servir la mateixa base de dades (SQLite) però en un altre fitxer: `data/database-test.db` (configurat a `src/test/resources/hibernate.properties`). Abans de cada test es buiden totes les taules, de manera que cada test és independent.
+
+| Classe | Què comprova |
+|---|---|
+| `domain.DomainModelTest` | Mètodes d'ajuda, `equals`/`hashCode` i `toString` (sense BBDD) |
+| `dao.SchemaTest` | Taules i columnes generades, clau autoincremental, enum com a text, `UNIQUE` |
+| `dao.EmployeeCrudTest` | CRUD d'empleats, cascades i `LazyInitializationException` |
+| `dao.ContactTest` | Relació 1:N, `orphanRemoval` i `NOT NULL` a la FK |
+| `dao.ProjectCrudTest` | CRUD de projectes i esborrat del costat invers |
+| `dao.ManyToManyTest` | Taula pont, propietari vs invers, `CascadeType.PERSIST`, *rollback* |
+| `dao.QueryTest` | Consultes HQL, `DISTINCT`, `IS EMPTY`, `GROUP BY`, JOIN FETCH i problema N+1 |
+| `integration.MainOutputTest` | Executa el `Main` i en comprova la sortida |
+
+Els tests de N:M comproven la taula pont amb SQL natiu (`DatabaseTestBase`): així no es *creuen* el que diu el Manager, miren què hi ha realment a la BBDD. El test del problema N+1 compta les consultes amb les estadístiques de Hibernate (`hibernate.generate_statistics=true`).
+
 ```bash
-mvn exec:java -q "-Dexec.mainClass=com.project.sqliteutils.MainSQLite"
+# Executar TOTS els tests
+mvn test
+# Una classe de test
+mvn test "-Dtest=ManyToManyTest"
+# Un sol test (classe#mètode)
+mvn test "-Dtest=EmployeeCrudTest#deleteEmployeeKeepsProjects"
+# Totes les classes que acabin en CrudTest
+mvn test "-Dtest=*CrudTest"
 ```
 
-#### 2. Execució directa amb Java (classpath)
-Primer, prepara les dependències:
+---
+
+## Base de dades
+
+### SQLite (per defecte)
+- Fitxer: `./data/database.db` (Main) i `./data/database-test.db` (tests).
+- `hibernate.hbm2ddl.auto=create`: les taules es tornen a crear a cada execució.
+- `hibernate.column_ordering_strategy=legacy`: **no s'ha de treure**. Amb Hibernate 7.4 i SQLite, sense aquesta línia la clau primària de les taules amb camps `int` es desa a NULL (vegeu la presentació A2.2). Hi ha un test que ho comprova.
+
+### MySQL amb Docker
+El fitxer `docker/docker-compose.yml` arrenca un MySQL al port 3008, i `src/test/resources/hibernate-mysql.properties` té la configuració per connectar-s'hi amb `Manager.createSessionFactory("hibernate-mysql.properties")`.
+
 ```bash
-mvn clean package dependency:copy-dependencies
-```
-
-Després, executa:
-```bash
-# Windows
-java --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED -cp "target/classes;target/dependency/*" com.project.Main
-
-# Linux/macOS
-java --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/java.util=ALL-UNNAMED -cp "target/classes:target/dependency/*" com.project.Main
+cd docker
+docker-compose up -d     # iniciar
+docker-compose ps        # comprovar que funciona
+docker-compose logs      # veure els logs
+docker-compose down      # aturar
 ```
 
 ---
 
-## Base de Dades
-
-### SQLite (Per defecte)
-El projecte utilitza SQLite com a base de dades.
-- **Ubicació del fitxer:** `./data/database.db`
-- **Creació automàtica:** Hibernate crea les taules automàticament (`hibernate.hbm2ddl.auto=create`)
-- **No requereix instal·lació:** SQLite és una BD embeguda
-
-### Configuració (hibernate.properties)
-```properties
-# Driver i connexió
-hibernate.connection.driver_class=org.sqlite.JDBC
-hibernate.connection.url=jdbc:sqlite:./data/database.db
-
-# Dialecte SQLite
-hibernate.dialect=org.hibernate.community.dialect.SQLiteDialect
-
-# Mostrar SQL generat (útil per depuració)
-hibernate.show_sql=false
-
-# Estratègia de generació de l'esquema
-# create: Recrea les taules cada execució (pèrdua de dades!)
-# update: Actualitza l'esquema mantenint dades
-# validate: Només valida, no modifica
-hibernate.hbm2ddl.auto=create
-```
-
----
-
-## Estructura de Fitxers
-
-```
-jpala4-ieti-dam-javahibernatejpamanytomany/
-├── pom.xml                           # Configuració Maven
-├── run.ps1                           # Script execució Windows
-├── run.sh                            # Script execució Linux/macOS
-├── data/
-│   └── database.db                   # BD SQLite (generada automàticament)
-└── src/
-    └── main/
-        ├── java/
-        │   └── com/
-        │       └── project/
-        │           ├── Main.java             # Punt d'entrada principal
-        │           ├── dao/
-        │           │   └── Manager.java      # Gestor d'accés a dades
-        │           ├── domain/
-        │           │   ├── Contact.java      # Entitat Contact
-        │           │   ├── Employee.java     # Entitat Employee
-        │           │   └── Project.java      # Entitat Project
-        │           └── sqliteutils/
-        │               ├── MainSQLite.java   # Utilitat per inspeccionar BD
-        │               └── UtilsSQLite.java  # Funcions auxiliars SQLite
-        └── resources/
-            ├── hibernate.properties          # Configuració Hibernate
-            └── logback.xml                   # Configuració logging
-```
-
----
-
-## Guia Ràpida de les Entitats
-
-### Employee.java
-```java
-@Entity
-@Table(name = "employees")
-public class Employee {
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long employeeId;
-    
-    private String firstName;
-    private String lastName;
-    private int salary;
-    
-    @OneToMany(mappedBy = "employee", cascade = CascadeType.ALL, orphanRemoval = true)
-    private Set<Contact> contacts = new HashSet<>();
-    
-    @ManyToMany
-    @JoinTable(name = "employee_project",
-        joinColumns = @JoinColumn(name = "employee_id"),
-        inverseJoinColumns = @JoinColumn(name = "project_id"))
-    private Set<Project> projects = new HashSet<>();
-}
-```
-
-### Contact.java
-```java
-@Entity
-@Table(name = "contacts")
-public class Contact {
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long contactId;
-    
-    private String contactType;  // EMAIL, PHONE, ADDRESS
-    private String value;
-    private String description;
-    
-    @ManyToOne
-    @JoinColumn(name = "employee_id", nullable = false)
-    private Employee employee;
-}
-```
-
-### Project.java
-```java
-@Entity
-@Table(name = "projects")
-public class Project {
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long projectId;
-    
-    private String name;
-    private String description;
-    private String status;  // ACTIU, COMPLETAT, PLANIFICAT
-    
-    @ManyToMany(mappedBy = "projects")
-    private Set<Employee> employees = new HashSet<>();
-}
-```
-
----
-
-## Operacions del Manager
-
-### Operacions CRUD bàsiques
-| Mètode | Descripció |
-|--------|------------|
-| `addEmployee(firstName, lastName, salary)` | Crea un nou empleat |
-| `addProject(name, description, status)` | Crea un nou projecte |
-| `addContactToEmployee(empId, type, value, desc)` | Afegeix contacte a empleat |
-| `updateEmployee(id, firstName, lastName, salary)` | Actualitza dades d'empleat |
-| `updateEmployeeProjects(empId, projectsSet)` | Assigna projectes a empleat |
-| `delete(Class, id)` | Elimina qualsevol entitat |
-| `getById(Class, id)` | Obté entitat per ID |
-
-### Consultes
-| Mètode | Descripció |
-|--------|------------|
-| `findEmployeesByContactType(type)` | Cerca empleats per tipus de contacte |
-| `findEmployeesByProject(projectId)` | Cerca empleats d'un projecte |
-| `findContactsByEmployeeAndType(empId, type)` | Cerca contactes d'empleat per tipus |
-| `listCollection(Class)` | Llista totes les entitats d'un tipus |
-| `listCollection(Class, where)` | Llista amb filtre HQL |
-
----
-
-## Exemple de Sortida
-
-```
-=== Empleats i les seves dades de contacte ===
-Employee[id=1, name='Joan Garcia', salary=35000, contacts={EMAIL: joan.garcia@empresa.cat, PHONE: 666111222, ADDRESS: Carrer Major 1, Barcelona}, projects={Web Corporativa, Intranet}]
-Employee[id=2, name='Marta Ferrer', salary=42000, contacts={EMAIL: marta.ferrer@empresa.cat, EMAIL: martaf@gmail.com, PHONE: 666333444}, projects={Web Corporativa, App Mòbil}]
-...
-
-=== Projectes i els seus participants ===
-Project[id=1, name='Web Corporativa', status='ACTIU', employees={Joan Garcia, Marta Ferrer}]
-Project[id=2, name='App Mòbil', status='ACTIU', employees={Marta Ferrer, Pere Soler, Laia Puig}]
-...
-
-=== Empleats amb telèfon mòbil ===
-[Employee[id=1, name='Joan Garcia'...], Employee[id=2, name='Marta Ferrer'...], ...]
-```
-
----
-
-## Errors Comuns i Solucions
+## Errors comuns
 
 | Error | Causa | Solució |
-|-------|-------|---------|
-| `LazyInitializationException` | Accedir a col·lecció LAZY fora de sessió | Usar `FetchType.EAGER` o `JOIN FETCH` en consultes |
-| `TransientObjectException` | Persistir entitat amb referència a objecte no persistit | Assegurar que l'objecte relacionat ja està persistit o usar `cascade` |
-| `StackOverflowError` a `toString()` | Recursió infinita en relacions bidireccionals | No cridar `toString()` de l'entitat relacionada |
-| Taula pont no es crea | Falta `@JoinTable` o `mappedBy` incorrecte | Revisar que el propietari tingui `@JoinTable` |
-
----
-
-## Recursos Addicionals
-
-- [Documentació oficial Hibernate](https://hibernate.org/orm/documentation/)
-- [Guia JPA de Jakarta EE](https://jakarta.ee/specifications/persistence/)
-- [Tutorial Baeldung Hibernate](https://www.baeldung.com/hibernate-5-spring)
+|---|---|---|
+| La relació N:M no es desa | Només s'ha modificat el costat invers (`project.getEmployees().add(...)`) | Fer servir els mètodes d'ajuda, que modifiquen el costat propietari |
+| `LazyInitializationException` | S'accedeix a una col·lecció LAZY amb la sessió tancada | Carregar-la a la consulta amb `JOIN FETCH` (no passar-la a EAGER) |
+| Files òrfenes a la taula pont / error de FK a MySQL | S'ha esborrat un projecte sense desvincular-lo | `project.removeAllEmployees()` abans de `session.remove(project)` |
+| Es perden projectes en esborrar un empleat | `CascadeType.REMOVE` o `ALL` en un `@ManyToMany` | Només `PERSIST` i `MERGE` |
+| `StackOverflowError` a `toString()` | El `toString()` recorre la relació bidireccional | No incloure col·leccions al `toString()` |
+| `MultipleBagFetchException` | Dues col·leccions `List` amb `JOIN FETCH` | Fer servir `Set`, o dues consultes a la mateixa sessió |
+| Clau primària a NULL amb SQLite | Falta `hibernate.column_ordering_strategy=legacy` | Afegir-la a `hibernate.properties` |
 
 ---
 

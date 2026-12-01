@@ -1,130 +1,160 @@
 package com.project;
 
 import java.io.File;
-import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import com.project.dao.Manager;
+import com.project.dao.ProjectHeadcount;
+import com.project.domain.Contact;
 import com.project.domain.Employee;
 import com.project.domain.Project;
+import com.project.domain.ProjectStatus;
 
 /**
- * Classe principal que demostra l'ús del sistema amb Hibernate/JPA.
- * 
- * FLUX D'EXECUCIÓ:
- * 1. Crear el directori de dades si no existeix
- * 2. Inicialitzar la SessionFactory (connexió a BD)
- * 3. Crear dades de prova (empleats, contactes, projectes)
- * 4. Fer consultes de demostració
- * 5. Tancar la SessionFactory (alliberar recursos)
+ * Exemple de relacions JPA amb Hibernate:
+ * - Employee 1:N Contact  (pare-fill, cascade ALL + orphanRemoval)
+ * - Employee N:M Project  (taula pont employee_project, Employee és el propietari)
+ *
+ * El programa s'organitza en FASES. Cada fase mostra l'estat de la BBDD.
  */
 public class Main {
 
     public static void main(String[] args) {
-        // ============ CONFIGURACIÓ INICIAL ============
-        // Crear carpeta 'data' per la BD SQLite
+
+        // PREPARACIÓ: Crea el directori "data" si no existeix i inicialitza Hibernate.
         String basePath = System.getProperty("user.dir") + "/data/";
         File dir = new File(basePath);
-        if (!dir.exists()) {
-            if (!dir.mkdirs()) {
-                System.out.println("Error en la creació de la carpeta 'data'");
-                return;  // AFEGIT: sortir si no es pot crear
-            }
-        }
+        if (!dir.exists()) dir.mkdirs();
 
-        // Inicialitzar Hibernate
         Manager.createSessionFactory();
 
         try {
-            // ============ CREAR EMPLEATS ============
-            Employee refJoan = Manager.addEmployee("Joan", "Garcia", 35000);
-            Employee refMarta = Manager.addEmployee("Marta", "Ferrer", 42000);
-            Employee refPere = Manager.addEmployee("Pere", "Soler", 38000);
-            Employee refLaia = Manager.addEmployee("Laia", "Puig", 45000);
+            // ───────────────────────────────────────────────────────────────
+            // FASE 1: Creació d'entitats sense relacions
+            // ───────────────────────────────────────────────────────────────
 
-            // ============ AFEGIR CONTACTES ALS EMPLEATS ============
-            // Contactes d'en Joan
-            Manager.addContactToEmployee(refJoan.getEmployeeId(), 
-                "EMAIL", "joan.garcia@empresa.cat", "Email corporatiu");
-            Manager.addContactToEmployee(refJoan.getEmployeeId(), 
-                "PHONE", "666111222", "Telèfon mòbil");
-            Manager.addContactToEmployee(refJoan.getEmployeeId(), 
-                "ADDRESS", "Carrer Major 1, Barcelona", "Adreça personal");
+            Employee joan = Manager.addEmployee("Joan", "Garcia", 35000);
+            Employee marta = Manager.addEmployee("Marta", "Ferrer", 42000);
+            Employee pere = Manager.addEmployee("Pere", "Soler", 38000);
+            Employee laia = Manager.addEmployee("Laia", "Puig", 45000);
+            Employee nuria = Manager.addEmployee("Núria", "Vidal", 31000);
 
-            // Contactes de la Marta
-            Manager.addContactToEmployee(refMarta.getEmployeeId(), 
-                "EMAIL", "marta.ferrer@empresa.cat", "Email corporatiu");
-            Manager.addContactToEmployee(refMarta.getEmployeeId(), 
-                "EMAIL", "martaf@gmail.com", "Email personal");
-            Manager.addContactToEmployee(refMarta.getEmployeeId(), 
-                "PHONE", "666333444", "Telèfon mòbil");
+            Project web = Manager.addProject("Web Corporativa", "Web responsive de l'empresa", ProjectStatus.ACTIU);
+            Project app = Manager.addProject("App Mòbil", "Aplicació Android/iOS", ProjectStatus.ACTIU);
+            Project intranet = Manager.addProject("Intranet", "Portal intern", ProjectStatus.PLANIFICAT);
 
-            // Contactes d'en Pere
-            Manager.addContactToEmployee(refPere.getEmployeeId(), 
-                "EMAIL", "pere.soler@empresa.cat", "Email corporatiu");
-            Manager.addContactToEmployee(refPere.getEmployeeId(), 
-                "PHONE", "666555666", "Telèfon empresa");
+            printState("FASE 1. CREACIÓ", "Empleats i projectes, encara sense relacions");
 
-            // Contactes de la Laia
-            Manager.addContactToEmployee(refLaia.getEmployeeId(), 
-                "EMAIL", "laia.puig@empresa.cat", "Email corporatiu");
-            Manager.addContactToEmployee(refLaia.getEmployeeId(), 
-                "PHONE", "666777888", "Telèfon mòbil");
-            Manager.addContactToEmployee(refLaia.getEmployeeId(), 
-                "ADDRESS", "Avinguda Diagonal 100, Barcelona", "Adreça oficina");
-            
-            // ============ CREAR PROJECTES ============
-            Project refWebApp = Manager.addProject("Web Corporativa", 
-                "Desenvolupament web responsive", "ACTIU");
-            Project refAppMovil = Manager.addProject("App Mòbil", 
-                "Aplicació Android/iOS", "ACTIU");
-            Project refIntranet = Manager.addProject("Intranet", 
-                "Portal intern", "PLANIFICAT");
+            // ───────────────────────────────────────────────────────────────
+            // FASE 2: Relació 1:N (contactes de cada empleat)
+            // ───────────────────────────────────────────────────────────────
 
-            // ============ ASSIGNAR EMPLEATS A PROJECTES ============
-            // Joan: Web + Intranet
-            Set<Project> projectesJoan = new HashSet<>();
-            projectesJoan.add(refWebApp);
-            projectesJoan.add(refIntranet);
-            Manager.updateEmployeeProjects(refJoan.getEmployeeId(), projectesJoan);
+            Manager.addContactToEmployee(joan.getEmployeeId(), "EMAIL", "joan.garcia@empresa.cat", "Corporatiu");
+            Manager.addContactToEmployee(joan.getEmployeeId(), "PHONE", "666111222", "Mòbil");
+            Manager.addContactToEmployee(marta.getEmployeeId(), "EMAIL", "marta.ferrer@empresa.cat", "Corporatiu");
+            Manager.addContactToEmployee(marta.getEmployeeId(), "EMAIL", "martaf@gmail.com", "Personal");
+            Manager.addContactToEmployee(pere.getEmployeeId(), "PHONE", "666555666", "Empresa");
+            Contact laiaAddress = Manager.addContactToEmployee(laia.getEmployeeId(), "ADDRESS", "Av. Diagonal 100, Barcelona", "Oficina");
 
-            // Marta: Web + App Mòbil
-            Set<Project> projectesMarta = new HashSet<>();
-            projectesMarta.add(refWebApp);
-            projectesMarta.add(refAppMovil);
-            Manager.updateEmployeeProjects(refMarta.getEmployeeId(), projectesMarta);
+            System.out.println("\n=== FASE 2. CONTACTES (1:N) ===");
+            System.out.println("Empleats amb email: " + names(Manager.findEmployeesByContactType("EMAIL")));
+            System.out.println("Empleats amb telèfon: " + names(Manager.findEmployeesByContactType("PHONE")));
 
-            // Pere: App Mòbil
-            Set<Project> projectesPere = new HashSet<>();
-            projectesPere.add(refAppMovil);
-            Manager.updateEmployeeProjects(refPere.getEmployeeId(), projectesPere);
+            // ───────────────────────────────────────────────────────────────
+            // FASE 3: Relació N:M (assignar empleats a projectes)
+            // ───────────────────────────────────────────────────────────────
 
-            // Laia: App Mòbil + Intranet
-            Set<Project> projectesLaia = new HashSet<>();
-            projectesLaia.add(refAppMovil);
-            projectesLaia.add(refIntranet);
-            Manager.updateEmployeeProjects(refLaia.getEmployeeId(), projectesLaia);
+            // Assignació d'un en un
+            Manager.assignEmployeeToProject(joan.getEmployeeId(), web.getProjectId());
+            Manager.assignEmployeeToProject(joan.getEmployeeId(), intranet.getProjectId());
+            Manager.assignEmployeeToProject(marta.getEmployeeId(), web.getProjectId());
+            Manager.assignEmployeeToProject(marta.getEmployeeId(), app.getProjectId());
 
-            // ============ MOSTRAR RESULTATS ============
-            System.out.println("\n=== Empleats i les seves dades de contacte ===");
-            System.out.println(Manager.collectionToString(Employee.class, 
-                Manager.listCollection(Employee.class)));
-            
-            System.out.println("\n=== Projectes i els seus participants ===");
-            System.out.println(Manager.collectionToString(Project.class, 
-                Manager.listCollection(Project.class)));
+            // Assignació de cop: l'empleat queda EXACTAMENT amb aquests projectes
+            Manager.updateEmployeeProjects(pere.getEmployeeId(), Set.of(app));
+            Manager.updateEmployeeProjects(laia.getEmployeeId(), Set.of(app, intranet));
 
-            // Exemple de cerca per tipus de contacte
-            System.out.println("\n=== Empleats amb telèfon mòbil ===");
-            System.out.println(Manager.findEmployeesByContactType("PHONE"));
-            
-            // Exemple de cerca per projecte
-            System.out.println("\n=== Empleats treballant en el projecte 'App Mòbil' ===");
-            System.out.println(Manager.findEmployeesByProject(refAppMovil.getProjectId()));
+            // Assignar dues vegades el mateix projecte no crea una fila duplicada
+            boolean repeated = Manager.assignEmployeeToProject(joan.getEmployeeId(), web.getProjectId());
+            System.out.println("Assignar de nou Joan a Web Corporativa? " + repeated);
+
+            // CASCADE PERSIST: un projecte nou (sense id) es desa en assignar-lo a l'empleat
+            Project dataLake = new Project("Data Lake", "Plataforma de dades", ProjectStatus.PLANIFICAT);
+            Manager.updateEmployeeProjects(nuria.getEmployeeId(), Set.of(dataLake));
+
+            printState("FASE 3. ASSIGNACIONS N:M", "Després d'assignar empleats a projectes");
+
+            // ───────────────────────────────────────────────────────────────
+            // FASE 4: Actualitzacions
+            // ───────────────────────────────────────────────────────────────
+
+            Manager.updateEmployee(pere.getEmployeeId(), "Pere", "Soler i Roca", 39500);
+            Manager.updateProject(intranet.getProjectId(), "Intranet 2.0", "Portal intern renovat", ProjectStatus.ACTIU);
+            Manager.unassignEmployeeFromProject(joan.getEmployeeId(), intranet.getProjectId());
+            Manager.removeContactFromEmployee(laia.getEmployeeId(), laiaAddress.getContactId());
+
+            printState("FASE 4. ACTUALITZACIONS", "Canvi de noms i estats, i desassignació");
+
+            // ───────────────────────────────────────────────────────────────
+            // FASE 5: Esborrats
+            // ───────────────────────────────────────────────────────────────
+
+            // Esborrar un projecte (costat INVERS): cal desvincular-lo abans dels empleats
+            Manager.deleteProject(web.getProjectId());
+            // Esborrar un empleat (costat PROPIETARI): s'esborren les seves files de la taula pont
+            Manager.deleteEmployee(nuria.getEmployeeId());
+
+            printState("FASE 5. ESBORRATS", "Sense 'Web Corporativa' ni la Núria ('Data Lake' es manté)");
+
+            // ───────────────────────────────────────────────────────────────
+            // FASE 6: Consultes HQL
+            // ───────────────────────────────────────────────────────────────
+
+            System.out.println("\n=== FASE 6. CONSULTES HQL ===");
+            System.out.println("Empleats del projecte 'App Mòbil': " + names(Manager.findEmployeesByProjectName("App Mòbil")));
+            System.out.println("Projectes ACTIUS: " + Manager.findProjectsByStatus(ProjectStatus.ACTIU).stream()
+                    .map(Project::getName).collect(Collectors.toList()));
+            System.out.println("Empleats sense projectes: " + names(Manager.findEmployeesWithoutProjects()));
+            System.out.println("Companys de la Marta: " + names(Manager.findColleagues(marta.getEmployeeId())));
+            System.out.println("Empleats per projecte:");
+            for (ProjectHeadcount row : Manager.countEmployeesPerProject()) {
+                System.out.printf("  %-15s %d%n", row.projectName(), row.employees());
+            }
+
+            Employee detail = Manager.getEmployeeWithContactsAndProjects(marta.getEmployeeId());
+            System.out.println("Fitxa de la Marta: " + detail);
+            System.out.println("  Contactes: " + detail.getContacts().stream()
+                    .map(c -> c.getContactType() + "=" + c.getValue()).sorted().collect(Collectors.toList()));
+            System.out.println("  Projectes: " + detail.getProjects().stream()
+                    .map(Project::getName).sorted().collect(Collectors.toList()));
 
         } finally {
-            // IMPORTANT: Sempre tancar la SessionFactory!
+            // Sempre es tanca la SessionFactory, encara que hi hagi hagut un error.
             Manager.close();
         }
+    }
+
+    // Mostra empleats amb projectes i projectes amb empleats (una consulta amb JOIN FETCH cada llistat).
+    private static void printState(String phase, String description) {
+        System.out.println("\n=== " + phase + " ===");
+        System.out.println("(" + description + ")");
+
+        System.out.println("Empleats:");
+        for (Employee e : Manager.findAllEmployeesWithProjects()) {
+            List<String> projects = e.getProjects().stream().map(Project::getName).sorted().collect(Collectors.toList());
+            System.out.println("  " + e + " -> " + projects);
+        }
+
+        System.out.println("Projectes:");
+        for (Project p : Manager.findAllProjectsWithEmployees()) {
+            List<String> employees = p.getEmployees().stream().map(Employee::getFullName).sorted().collect(Collectors.toList());
+            System.out.println("  " + p + " -> " + employees);
+        }
+    }
+
+    private static List<String> names(List<Employee> employees) {
+        return employees.stream().map(Employee::getFullName).collect(Collectors.toList());
     }
 }

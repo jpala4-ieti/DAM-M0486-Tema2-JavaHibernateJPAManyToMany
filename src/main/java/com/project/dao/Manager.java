@@ -2,761 +2,454 @@ package com.project.dao;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.Serializable;
-import java.lang.reflect.Field;
+import java.io.UncheckedIOException;
 import java.util.Collection;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 
-
-import org.hibernate.Hibernate;
-import org.hibernate.HibernateException;
 import org.hibernate.Session;
-import org.hibernate.Transaction;
-import org.hibernate.boot.registry.StandardServiceRegistry;
-import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.hibernate.SessionFactory;
+import org.hibernate.Transaction;
 import org.hibernate.cfg.Configuration;
-import org.hibernate.query.NativeQuery;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import jakarta.persistence.OneToMany;
-import jakarta.persistence.ManyToMany;
-
-
-import com.project.domain.*;
-
+import com.project.domain.Contact;
+import com.project.domain.Employee;
+import com.project.domain.Project;
+import com.project.domain.ProjectStatus;
 
 /**
- * Gestor DAO (Data Access Object) per operacions amb Hibernate/JPA.
- * 
- * PATRONS IMPLEMENTATS:
- * - DAO Pattern: Separa la lògica d'accés a dades de la lògica de negoci
- * - Session-per-request: Cada operació obre/tanca la seva sessió
- * - Try-with-resources: Gestió automàtica de recursos (sessions)
- * 
- * CONCEPTES CLAU HIBERNATE:
- * - SessionFactory: Fàbrica de sessions, és cara de crear, una per aplicació
- * - Session: Unitat de treball, curta durada, una per operació/request
- * - Transaction: Agrupa operacions atòmiques (tot o res)
+ * Classe MANAGER: Patró DAO (Data Access Object)
+ * Centralitza totes les operacions amb la base de dades.
+ * Gestiona el cicle de vida de les sessions Hibernate.
+ *
+ * El mapeig es fa amb anotacions de JPA (jakarta.persistence) i es treballa
+ * amb l'API nativa de Hibernate: SessionFactory i Session, que a JPA
+ * s'anomenen EntityManagerFactory i EntityManager.
+ *
+ * CRITERI D'ERRORS:
+ * - update / delete d'un id que no existeix: retornen false (no és un error greu).
+ * - Crear una relació amb una entitat que no existeix: IllegalArgumentException.
+ *   L'excepció surt de fromTransaction/inTransaction, que fa ROLLBACK de tot el que
+ *   s'hagués fet dins la mateixa transacció.
  */
 public class Manager {
-    
-    private static final Logger logger = LoggerFactory.getLogger(Manager.class);
-    
-    /**
-     * SessionFactory - Thread-safe i compartida per tota l'aplicació.
-     * Crear-la és costós, per això només en tenim una (Singleton implícit).
-     */
+
+    // SESSIONFACTORY: Objecte pesat que es crea UNA SOLA VEGADA.
+    // Guarda el mapa classe <-> taula i la connexió, i fabrica les sessions.
     private static SessionFactory factory;
 
-    // ================================================================
-    // MÈTODES DE CONFIGURACIÓ I INICIALITZACIÓ
-    // ================================================================
+    // ═══════════════════════════════════════════════════════════════════
+    // INICIALITZACIÓ DE HIBERNATE
+    // ═══════════════════════════════════════════════════════════════════
 
-    /**
-     * Crea la SessionFactory llegint hibernate.properties del classpath.
-     * 
-     * IMPORTANT: Les classes anotades s'han de registrar explícitament
-     * amb addAnnotatedClass() quan NO utilitzem persistence.xml
-     */
+    // Configuration llegeix automàticament el fitxer hibernate.properties del classpath.
     public static void createSessionFactory() {
-        try {
-            Configuration configuration = new Configuration();
-            
-            // Registrar totes les entitats JPA
-            // IMPORTANT: Si afegeixes una nova entitat, cal registrar-la aquí!
-            configuration.addAnnotatedClass(Employee.class);
-            configuration.addAnnotatedClass(Contact.class);
-            configuration.addAnnotatedClass(Project.class);
-
-            // El ServiceRegistry gestiona els serveis d'Hibernate (connexions, etc.)
-            StandardServiceRegistry serviceRegistry = new StandardServiceRegistryBuilder()
-                .applySettings(configuration.getProperties())
-                .build();
-                
-            factory = configuration.buildSessionFactory(serviceRegistry);
-            logger.info("SessionFactory creada amb èxit");
-        } catch (Throwable ex) {
-            logger.error("No s'ha pogut crear la SessionFactory", ex);
-            throw new ExceptionInInitializerError(ex);
-        }
+        factory = newConfiguration().buildSessionFactory();
     }
 
-    /**
-     * Crea la SessionFactory amb un fitxer de propietats específic.
-     * Útil per tenir diferents configuracions (dev, test, prod).
-     */
+    // Variant per fer servir un altre fitxer de propietats (per exemple hibernate-mysql.properties).
+    // Les seves propietats s'afegeixen a les de hibernate.properties i les sobreescriuen.
     public static void createSessionFactory(String propertiesFileName) {
-        try {
-            Configuration configuration = new Configuration();
-            
-            configuration.addAnnotatedClass(Employee.class);
-            configuration.addAnnotatedClass(Contact.class);
-            configuration.addAnnotatedClass(Project.class);
-
-            // Carregar propietats des del classpath
-            Properties properties = new Properties();
-            try (InputStream input = Manager.class.getClassLoader()
-                    .getResourceAsStream(propertiesFileName)) {
-                if (input == null) {
-                    throw new IOException("No s'ha trobat " + propertiesFileName);
-                }
-                properties.load(input);
+        Properties properties = new Properties();
+        try (InputStream input = Manager.class.getClassLoader().getResourceAsStream(propertiesFileName)) {
+            if (input == null) {
+                throw new IllegalArgumentException("No s'ha pogut trobar " + propertiesFileName);
             }
-
-            configuration.addProperties(properties);
-
-            StandardServiceRegistry serviceRegistry = new StandardServiceRegistryBuilder()
-                .applySettings(configuration.getProperties())
-                .build();
-                
-            factory = configuration.buildSessionFactory(serviceRegistry);
-            logger.info("SessionFactory creada amb èxit utilitzant {}", propertiesFileName);
-        } catch (Throwable ex) {
-            logger.error("Error creant la SessionFactory amb {}", propertiesFileName, ex);
-            throw new ExceptionInInitializerError(ex);
+            properties.load(input);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
+        factory = newConfiguration().addProperties(properties).buildSessionFactory();
     }
 
-    /**
-     * Tanca la SessionFactory i allibera recursos.
-     * IMPORTANT: Cridar sempre al final de l'aplicació!
-     */
+    // Amb anotacions JPA cal indicar a Hibernate quines classes són entitats.
+    // Si s'afegeix una entitat nova i no es registra aquí: "Unknown entity".
+    private static Configuration newConfiguration() {
+        return new Configuration()
+                .addAnnotatedClass(Employee.class)
+                .addAnnotatedClass(Contact.class)
+                .addAnnotatedClass(Project.class);
+    }
+
+    // Accés a la SessionFactory: els tests la fan servir per comprovar la BBDD
+    // directament (taula pont, estadístiques...) sense passar pel Manager.
+    public static SessionFactory getSessionFactory() {
+        return factory;
+    }
+
     public static void close() {
-        if (factory != null && !factory.isClosed()) {
-            factory.close();
-            logger.info("SessionFactory tancada");
-        }
+        if (factory != null && factory.isOpen()) factory.close();
     }
 
-    // ================================================================
-    // MÈTODES CRUD PER EMPLOYEE
-    // ================================================================
+    // ═══════════════════════════════════════════════════════════════════
+    // CRUD - CREATE (Creació d'entitats)
+    // ═══════════════════════════════════════════════════════════════════
 
-    /**
-     * Crea un nou empleat a la base de dades.
-     * 
-     * FLUX:
-     * 1. Obrir sessió (try-with-resources la tanca automàticament)
-     * 2. Iniciar transacció
-     * 3. Crear objecte i persistir
-     * 4. Commit si tot OK, rollback si hi ha error
-     * 
-     * @return L'empleat amb l'ID assignat per la BD
-     */
+    // Versió EXPLÍCITA, per veure totes les peces d'una transacció.
     public static Employee addEmployee(String firstName, String lastName, int salary) {
-        Employee result = null;
+        // TRY-WITH-RESOURCES: la Session es tanca sola en acabar el bloc.
         try (Session session = factory.openSession()) {
+            // TRANSACTION: agrupa les operacions. O es fan totes o no se'n fa cap.
             Transaction tx = session.beginTransaction();
             try {
-                result = new Employee(firstName, lastName, salary);
-                session.persist(result);  // PERSIST: L'objecte passa a estat "managed"
+                Employee employee = new Employee(firstName, lastName, salary);
+                // PERSIST: Hibernate passa a gestionar l'objecte i li assigna un id.
+                session.persist(employee);
+                // COMMIT: aquí es confirmen els canvis a la BBDD.
                 tx.commit();
-                logger.info("Empleat creat amb ID: {}", result.getEmployeeId());
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error creant empleat", e);
+                return employee;
+            } catch (RuntimeException e) {
+                // ROLLBACK: davant de qualsevol excepció es desfan els canvis.
+                if (tx.isActive()) tx.rollback();
                 throw e;
             }
         }
-        return result;
     }
 
-    /**
-     * Actualitza les dades d'un empleat existent.
-     * 
-     * IMPORTANT: session.get() retorna l'objecte en estat "managed"
-     * Els canvis es sincronitzen automàticament amb la BD al fer commit.
-     * El merge() és opcional en aquest cas, però explícit és més clar.
-     */
-    public static void updateEmployee(long employeeId, String firstName, String lastName, int salary) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                Employee emp = session.get(Employee.class, employeeId);
-                if (emp != null) {
-                    emp.setFirstName(firstName);
-                    emp.setLastName(lastName);
-                    emp.setSalary(salary);
-                    // No cal merge() explícit perquè emp ja és "managed"
-                    // Però ho deixem per claredat
-                    session.merge(emp);
-                    logger.info("Empleat actualitzat: {}", employeeId);
+    // Versió CURTA i equivalent: fromTransaction obre la sessió, fa commit
+    // (o rollback si hi ha una excepció), la tanca i retorna el resultat.
+    // La resta de mètodes fan servir aquesta forma (inTransaction si no retornen res).
+    public static Project addProject(String name, String description, ProjectStatus status) {
+        return factory.fromTransaction(session -> {
+            Project project = new Project(name, description, status);
+            session.persist(project);
+            return project;
+        });
+    }
+
+    // RELACIÓ 1:N: el contacte es crea a través de l'empleat.
+    public static Contact addContactToEmployee(Long employeeId, String contactType, String value, String description) {
+        return factory.fromTransaction(session -> {
+            Employee employee = findOrThrow(session, Employee.class, employeeId);
+            Contact contact = new Contact(contactType, value, description);
+            // El mètode d'ajuda omple els dos costats. Gràcies al CASCADE (ALL) d'Employee.contacts,
+            // el contacte es desa en fer commit sense cridar persist().
+            employee.addContact(contact);
+            // flush(): força l'INSERT ara, perquè el contacte que retornem ja tingui id.
+            session.flush();
+            return contact;
+        });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // CRUD - UPDATE (Actualització d'entitats)
+    // ═══════════════════════════════════════════════════════════════════
+
+    public static boolean updateEmployee(Long employeeId, String firstName, String lastName, int salary) {
+        return factory.fromTransaction(session -> {
+            // FIND: Recupera l'entitat per ID. Retorna null si no existeix.
+            Employee employee = session.find(Employee.class, employeeId);
+            if (employee == null) return false;
+            // DIRTY CHECKING: n'hi ha prou de modificar l'objecte. En fer commit,
+            // Hibernate el compara amb com era quan el va carregar i genera l'UPDATE.
+            // No cal cridar cap update() ni merge().
+            employee.setFirstName(firstName);
+            employee.setLastName(lastName);
+            employee.setSalary(salary);
+            return true;
+        });
+    }
+
+    public static boolean updateProject(Long projectId, String name, String description, ProjectStatus status) {
+        return factory.fromTransaction(session -> {
+            Project project = session.find(Project.class, projectId);
+            if (project == null) return false;
+            project.setName(name);
+            project.setDescription(description);
+            project.setStatus(status);
+            return true;
+        });
+    }
+
+    public static boolean updateContact(Long contactId, String contactType, String value, String description) {
+        return factory.fromTransaction(session -> {
+            Contact contact = session.find(Contact.class, contactId);
+            if (contact == null) return false;
+            contact.setContactType(contactType);
+            contact.setValue(value);
+            contact.setDescription(description);
+            return true;
+        });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // RELACIÓ N:M - Assignar i desassignar empleats i projectes
+    // ═══════════════════════════════════════════════════════════════════
+
+    // Afegeix UN projecte a UN empleat. Retorna false si ja hi estava assignat.
+    public static boolean assignEmployeeToProject(Long employeeId, Long projectId) {
+        return factory.fromTransaction(session -> {
+            Employee employee = findOrThrow(session, Employee.class, employeeId);
+            Project project = findOrThrow(session, Project.class, projectId);
+            if (employee.getProjects().contains(project)) return false;
+            // Sempre pel mètode d'ajuda, que modifica el costat PROPIETARI (Employee.projects).
+            // En fer commit Hibernate fa: INSERT INTO employee_project (employee_id, project_id) ...
+            employee.addProject(project);
+            return true;
+        });
+    }
+
+    // Treu UN projecte a UN empleat. Retorna false si no hi estava assignat.
+    // Només s'esborra la fila de la taula pont: l'empleat i el projecte continuen existint.
+    public static boolean unassignEmployeeFromProject(Long employeeId, Long projectId) {
+        return factory.fromTransaction(session -> {
+            Employee employee = findOrThrow(session, Employee.class, employeeId);
+            Project project = findOrThrow(session, Project.class, projectId);
+            if (!employee.getProjects().contains(project)) return false;
+            employee.removeProject(project);
+            return true;
+        });
+    }
+
+    // Deixa l'empleat EXACTAMENT amb els projectes del conjunt (com updateCart a l'exemple 1:N).
+    // - Si projects és null o buit, l'empleat queda sense projectes.
+    // - Un projecte sense id és NOU: es desa sol gràcies a CascadeType.PERSIST.
+    // - Un projecte amb un id que no existeix llança IllegalArgumentException i
+    //   la transacció fa ROLLBACK: l'empleat es queda com estava.
+    public static void updateEmployeeProjects(Long employeeId, Set<Project> projects) {
+        factory.inTransaction(session -> {
+            Employee employee = findOrThrow(session, Employee.class, employeeId);
+
+            // Còpia del conjunt rebut: pot ser la col·lecció d'un objecte carregat en una altra sessió.
+            Set<Project> desired = (projects == null) ? new HashSet<>() : new HashSet<>(projects);
+
+            // PAS 1: Treure els projectes que ja no hi són.
+            // Es recorre una còpia per evitar ConcurrentModificationException.
+            for (Project current : new HashSet<>(employee.getProjects())) {
+                if (!desired.contains(current)) {
+                    employee.removeProject(current);
+                }
+            }
+
+            // PAS 2: Afegir els que falten.
+            for (Project input : desired) {
+                if (input.getProjectId() == null) {
+                    // Projecte nou: CascadeType.PERSIST el desarà en fer commit.
+                    employee.addProject(input);
                 } else {
-                    logger.warn("No s'ha trobat l'empleat amb ID: {}", employeeId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error actualitzant empleat: {}", employeeId, e);
-                throw e;
-            }
-        }
-    }
-
-    /**
-     * Cerca empleats que tinguin un tipus de contacte específic.
-     * 
-     * HQL (Hibernate Query Language):
-     * - Similar a SQL però treballa amb entitats i atributs, no taules i columnes
-     * - JOIN automàtic gràcies a les relacions definides a les entitats
-     * - DISTINCT evita duplicats quan un empleat té múltiples contactes del mateix tipus
-     * 
-     * NOTA: No cal Transaction per a consultes SELECT, però és bona pràctica
-     * tenir-la per consistència i per si la consulta modifica cache.
-     */
-    public static Collection<Employee> findEmployeesByContactType(String contactType) {
-        Collection<Employee> result = Collections.emptyList();
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                String hql = "SELECT DISTINCT e FROM Employee e " +
-                            "JOIN e.contacts c " +
-                            "WHERE c.contactType = :type";
-                result = session.createQuery(hql, Employee.class)
-                            .setParameter("type", contactType)
-                            .list();
-                
-                // AFEGIT: Inicialitzar col·leccions LAZY abans de tancar la sessió
-                for (Employee emp : result) {
-                    initializeLazyCollections(emp);
-                }
-                
-                logger.info("Trobats {} empleats amb tipus de contacte: {}", 
-                        result.size(), contactType);
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error cercant empleats per tipus de contacte: {}", contactType, e);
-                throw e;
-            }
-        }
-        return result;
-    }
-
-    /**
-     * Troba tots els empleats assignats a un projecte.
-     * 
-     * PROBLEMA POTENCIAL AMB LAZY LOADING:
-     * Si Project.employees és LAZY, accedir a getEmployees() fora de la sessió
-     * causaria LazyInitializationException.
-     * 
-     * SOLUCIÓ: Inicialitzar la col·lecció dins la sessió o usar FETCH JOIN.
-     */
-    public static Collection<Employee> findEmployeesByProject(long projectId) {
-        Collection<Employee> result = Collections.emptyList();
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                String hql = "SELECT DISTINCT p FROM Project p " +
-                            "LEFT JOIN FETCH p.employees " +
-                            "WHERE p.projectId = :id";
-                Project project = session.createQuery(hql, Project.class)
-                                        .setParameter("id", projectId)
-                                        .uniqueResult();
-                
-                if (project != null) {
-                    result = project.getEmployees();
-                    
-                    // AFEGIT: Inicialitzar col·leccions LAZY dels empleats
-                    for (Employee emp : result) {
-                        initializeLazyCollections(emp);
+                    // Projecte existent: es recupera l'entitat gestionada per AQUESTA sessió.
+                    // Mai s'afegeix directament l'objecte rebut (és d'una altra sessió, "detached").
+                    Project managed = findOrThrow(session, Project.class, input.getProjectId());
+                    if (!employee.getProjects().contains(managed)) {
+                        employee.addProject(managed);
                     }
-                    
-                    logger.info("Trobats {} empleats al projecte {}", result.size(), projectId);
-                } else {
-                    logger.warn("No s'ha trobat el projecte amb ID: {}", projectId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error cercant empleats per projecte: {}", projectId, e);
-                throw e;
-            }
-        }
-        return result;
-    }
-
-    /**
-     * Actualitza els projectes assignats a un empleat.
-     * 
-     * IMPORTANT per ManyToMany:
-     * - Cal obtenir referències "managed" dels projectes (session.get)
-     * - Utilitzar els mètodes helper (addProject) per mantenir consistència bidireccional
-     */
-    public static void updateEmployeeProjects(long employeeId, Set<Project> newProjects) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                Employee emp = session.get(Employee.class, employeeId);
-                if (emp != null) {
-                    // Primer, eliminar totes les assignacions actuals
-                    // Fem còpia per evitar ConcurrentModificationException
-                    for (Project oldProject : Set.copyOf(emp.getProjects())) {
-                        emp.removeProject(oldProject);
-                    }
-                    
-                    // Afegir els nous projectes
-                    for (Project project : newProjects) {
-                        // CRÍTIC: Obtenir el projecte "managed" de la sessió
-                        Project managedProject = session.get(Project.class, project.getProjectId());
-                        if (managedProject != null) {
-                            emp.addProject(managedProject);
-                        }
-                    }
-                    session.merge(emp);
-                    logger.info("Projectes actualitzats per l'empleat: {}", employeeId);
-                } else {
-                    logger.warn("No s'ha trobat l'empleat amb ID: {}", employeeId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error actualitzant projectes de l'empleat: {}", employeeId, e);
-                throw e;
-            }
-        }
-    }
-
-    // ================================================================
-    // MÈTODES CRUD PER CONTACT
-    // ================================================================
-
-    /**
-     * Afegeix un contacte a un empleat existent.
-     * 
-     * NOTA: Com Employee té cascade=ALL amb Contact,
-     * podríem només fer emp.addContact() i session.merge(emp)
-     * sense session.persist(contact) explícit.
-     * Ho deixem per claredat.
-     */
-    public static Contact addContactToEmployee(long employeeId, String contactType, 
-                                                String value, String description) {
-        Contact result = null;
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                Employee emp = session.get(Employee.class, employeeId);
-                if (emp != null) {
-                    Contact contact = new Contact(contactType, value, description);
-                    emp.addContact(contact);
-                    session.persist(contact);  // AFEGIR AQUESTA LÍNIA - persistir explícitament
-                    session.merge(emp);
-                    result = contact;  // Ara contact té l'ID assignat
-                    logger.info("Contacte afegit a l'empleat {}: {}", 
-                            employeeId, contact.getContactId());
-                } else {
-                    logger.warn("No s'ha trobat l'empleat amb ID: {}", employeeId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error afegint contacte a l'empleat: {}", employeeId, e);
-                throw e;
-            }
-        }
-        return result;
-    }
-    
-    /**
-     * Cerca contactes d'un empleat filtrats per tipus.
-     */
-    public static Collection<Contact> findContactsByEmployeeAndType(long employeeId, 
-                                                                     String contactType) {
-        Collection<Contact> result = Collections.emptyList();
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                String hql = "FROM Contact c " +
-                            "WHERE c.employee.employeeId = :empId " +
-                            "AND c.contactType = :type";
-                result = session.createQuery(hql, Contact.class)
-                              .setParameter("empId", employeeId)
-                              .setParameter("type", contactType)
-                              .list();
-                logger.info("Trobats {} contactes per l'empleat {} de tipus {}", 
-                          result.size(), employeeId, contactType);
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error cercant contactes per empleat {} i tipus {}", 
-                           employeeId, contactType, e);
-                throw e;
-            }
-        }
-        return result;
-    }
-
-    /**
-     * Elimina un contacte d'un empleat.
-     * Gràcies a orphanRemoval=true, el contact s'elimina de la BD.
-     */
-    public static void removeContactFromEmployee(long employeeId, long contactId) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                Employee emp = session.get(Employee.class, employeeId);
-                Contact contact = session.get(Contact.class, contactId);
-                
-                if (emp != null && contact != null) {
-                    emp.removeContact(contact);  // orphanRemoval s'encarrega d'eliminar-lo
-                    session.merge(emp);
-                    logger.info("Contacte {} eliminat de l'empleat {}", contactId, employeeId);
-                } else {
-                    logger.warn("No s'ha trobat l'empleat {} o el contacte {}", 
-                               employeeId, contactId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error eliminant contacte {} de l'empleat {}", 
-                            contactId, employeeId, e);
-                throw e;
-            }
-        }
-    }
-
-    /**
-     * Actualitza la informació d'un contacte.
-     */
-    public static void updateContact(long contactId, String contactType, 
-                                     String value, String description) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                Contact contact = session.get(Contact.class, contactId);
-                if (contact != null) {
-                    contact.setContactType(contactType);
-                    contact.setValue(value);
-                    contact.setDescription(description);
-                    session.merge(contact);
-                    logger.info("Contacte actualitzat: {}", contactId);
-                } else {
-                    logger.warn("No s'ha trobat el contacte amb ID: {}", contactId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error actualitzant contacte: {}", contactId, e);
-                throw e;
-            }
-        }
-    }
-
-    // ================================================================
-    // MÈTODES CRUD PER PROJECT
-    // ================================================================
-
-    /**
-     * Crea un nou projecte.
-     */
-    public static Project addProject(String name, String description, String status) {
-        Project result = null;
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                result = new Project(name, description, status);
-                session.persist(result);
-                logger.info("Projecte creat amb ID: {}", result.getProjectId());
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error creant projecte", e);
-                throw e;
-            }
-        }
-        return result;
-    }
-
-    /**
-     * Actualitza un projecte existent.
-     */
-    public static void updateProject(long projectId, String name, 
-                                     String description, String status) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                Project project = session.get(Project.class, projectId);
-                if (project != null) {
-                    project.setName(name);
-                    project.setDescription(description);
-                    project.setStatus(status);
-                    session.merge(project);
-                    logger.info("Projecte actualitzat: {}", projectId);
-                } else {
-                    logger.warn("No s'ha trobat el projecte amb ID: {}", projectId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error actualitzant projecte: {}", projectId, e);
-                throw e;
-            }
-        }
-    }
-
-    // ================================================================
-    // MÈTODES GENÈRICS (CRUD per qualsevol entitat)
-    // ================================================================
-
-    /**
-     * Obté una entitat per ID.
-     * 
-     * PROBLEMA POTENCIAL: Si l'entitat té col·leccions LAZY,
-     * no es podran accedir fora d'aquesta sessió.
-     * 
-     * SOLUCIÓ: Inicialitzar les col·leccions necessàries dins la sessió
-     * o retornar un DTO (Data Transfer Object).
-     */
-    public static <T> T getById(Class<? extends T> clazz, long id) {
-        T obj = null;
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                obj = session.get(clazz, id);
-                
-                // IMPORTANT: Si volem accedir a col·leccions LAZY fora de la sessió,
-                // cal inicialitzar-les aquí. Exemple:
-                // if (obj instanceof Employee) {
-                //     Hibernate.initialize(((Employee) obj).getContacts());
-                //     Hibernate.initialize(((Employee) obj).getProjects());
-                // }
-                
-                if (obj != null) {
-                    logger.info("Obtingut {} amb ID: {}", clazz.getSimpleName(), id);
-                } else {
-                    logger.warn("No s'ha trobat {} amb ID: {}", clazz.getSimpleName(), id);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error obtenint {} amb ID: {}", clazz.getSimpleName(), id, e);
-                throw e;
-            }
-        }
-        return obj;
-    }
-
-    /**
-     * Elimina un projecte, desvinculant primer tots els empleats.
-     * Gestiona automàticament la taula pont employee_project.
-     */
-    public static void deleteProject(long projectId) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                Project project = session.get(Project.class, projectId);
-                if (project != null) {
-                    // IMPORTANT: Desvincullar tots els empleats primer
-                    for (Employee emp : Set.copyOf(project.getEmployees())) {
-                        emp.removeProject(project);
-                        session.merge(emp);
-                    }
-                    session.remove(project);
-                    logger.info("Projecte eliminat amb desvinculació automàtica: {}", projectId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                throw e;
-            }
-        }
-    }
-
-    /**
-     * Elimina un empleat amb totes les seves dades.
-     * - Contactes s'eliminen per orphanRemoval
-     * - Projectes es desvinculen però persisteixen
-     */
-    public static void deleteEmployee(long employeeId) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                Employee emp = session.get(Employee.class, employeeId);
-                if (emp != null) {
-                    // Desvincullar de tots els projectes (actualitza taula pont)
-                    for (Project proj : Set.copyOf(emp.getProjects())) {
-                        emp.removeProject(proj);
-                    }
-                    // Els contactes s'eliminen automàticament (orphanRemoval=true)
-                    session.remove(emp);
-                    logger.info("Empleat eliminat amb desvinculació automàtica: {}", employeeId);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                throw e;
-            }
-        }
-    }
-
-    /**
-     * Elimina una entitat per ID.
-     */
-    public static <T> void delete(Class<? extends T> clazz, Serializable id) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                T obj = session.get(clazz, id);
-                if (obj != null) {
-                    session.remove(obj);
-                    logger.info("Eliminat {} amb ID: {}", clazz.getSimpleName(), id);
-                } else {
-                    logger.warn("No s'ha trobat {} amb ID: {} per eliminar", 
-                              clazz.getSimpleName(), id);
-                }
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error eliminant {} amb ID: {}", clazz.getSimpleName(), id, e);
-                throw e;
-            }
-        }
-    }
-
-    /**
-     * Retorna tots els objectes d'una entitat amb les col·leccions LAZY inicialitzades.
-     */
-    public static <T> Collection<T> listCollection(Class<T> clazz) {
-        try (Session session = factory.openSession()) {
-            List<T> results = session.createQuery("FROM " + clazz.getSimpleName(), clazz).list();
-            
-            // Inicialitzar totes les col·leccions LAZY de cada entitat
-            for (T entity : results) {
-                initializeLazyCollections(entity);
-            }
-            
-            return results;
-        }
-    }
-
-    /**
-     * Inicialitza totes les col·leccions LAZY d'una entitat usant reflexió.
-     * Detecta camps anotats amb @OneToMany o @ManyToMany.
-     */
-    private static void initializeLazyCollections(Object entity) {
-        if (entity == null) return;
-        
-        Class<?> clazz = entity.getClass();
-        
-        for (Field field : clazz.getDeclaredFields()) {
-            // Només processem relacions que poden ser col·leccions LAZY
-            if (field.isAnnotationPresent(OneToMany.class) || 
-                field.isAnnotationPresent(ManyToMany.class)) {
-                
-                field.setAccessible(true);  // Permetre accés a camps privats
-                try {
-                    Object value = field.get(entity);
-                    if (value != null) {
-                        Hibernate.initialize(value);  // Inicialitzar la col·lecció
-                    }
-                } catch (IllegalAccessException e) {
-                    // Log error si cal, però continuar
-                    logger.warn("No s'ha pogut inicialitzar el camp: {}", field.getName());
                 }
             }
-        }
-    }
-    
-    // ================================================================
-    // MÈTODES PER QUERIES NATIVES SQL
-    // ================================================================
-
-    /**
-     * Executa una consulta SQL nativa d'actualització (INSERT, UPDATE, DELETE).
-     * 
-     * QUAN USAR SQL NATIU:
-     * - Operacions massives (UPDATE on mil registres)
-     * - Funcions específiques de la BD
-     * - Optimitzacions necessàries
-     * 
-     * INCONVENIENTS:
-     * - Perd la portabilitat entre BDs
-     * - Perd els avantatges del cache d'Hibernate
-     */
-    public static void queryUpdate(String queryString) {
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                session.createNativeQuery(queryString, Void.class)
-                       .executeUpdate();
-                logger.info("Executada consulta d'actualització: {}", queryString);
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error executant consulta d'actualització: {}", queryString, e);
-                throw e;
-            }
-        }
+            // No cal merge(): el dirty checking detecta els canvis a la col·lecció.
+        });
     }
 
-    /**
-     * Executa una consulta SQL nativa de selecció.
-     * Retorna una llista d'arrays d'objectes (un array per fila).
-     */
-    public static List<Object[]> queryTable(String queryString) {
-        List<Object[]> result = Collections.emptyList();
-        try (Session session = factory.openSession()) {
-            Transaction tx = session.beginTransaction();
-            try {
-                NativeQuery<Object[]> query = session.createNativeQuery(queryString, Object[].class);
-                result = query.getResultList();
-                logger.info("Executada consulta de selecció amb {} resultats: {}", 
-                          result.size(), queryString);
-                tx.commit();
-            } catch (HibernateException e) {
-                if (tx != null && tx.isActive()) tx.rollback();
-                logger.error("Error executant consulta de selecció: {}", queryString, e);
-                throw e;
-            }
-        }
-        return result;
+    // ═══════════════════════════════════════════════════════════════════
+    // CRUD - READ (Lectura d'entitats)
+    // ═══════════════════════════════════════════════════════════════════
+
+    // MÈTODE GENÈRIC: Funciona amb qualsevol classe Entity gràcies a <T>.
+    // Retorna les entitats SENSE les col·leccions LAZY carregades.
+    public static <T> List<T> findAll(Class<T> clazz) {
+        // HQL (Hibernate Query Language): Similar a SQL però usa noms de classes Java.
+        // Aquí es concatena el nom de la classe (no una dada de l'usuari), i la consulta és tipada.
+        return factory.fromSession(session ->
+            session.createQuery("FROM " + clazz.getName(), clazz).getResultList());
     }
 
-    // ================================================================
-    // MÈTODES D'UTILITAT PER FORMATEJAR OUTPUT
-    // ================================================================
-
-    /**
-     * Converteix resultats d'una query nativa a String.
-     */
-    public static String tableToString(List<Object[]> rows) {
-        if (rows == null || rows.isEmpty()) {
-            return "";
-        }
-        
-        StringBuilder txt = new StringBuilder();
-        for (Object[] row : rows) {
-            for (int i = 0; i < row.length; i++) {
-                if (i > 0) txt.append(", ");
-                txt.append(row[i] != null ? row[i].toString() : "null");
-            }
-            txt.append("\n");
-        }
-        // Eliminar últim salt de línia
-        if (txt.length() > 0) {
-            txt.setLength(txt.length() - 1);
-        }
-        return txt.toString();
+    // FIND per id, sense relacions. Retorna null si no existeix.
+    public static <T> T findById(Class<T> clazz, Long id) {
+        return factory.fromSession(session -> session.find(clazz, id));
     }
 
-    /**
-     * Converteix una col·lecció d'entitats a String.
-     */
-    public static <T> String collectionToString(Class<? extends T> clazz, Collection<?> collection) {
-        if (collection == null || collection.isEmpty()) {
-            return "";
+    public static Employee getEmployeeWithProjects(Long employeeId) {
+        // JOIN FETCH: carrega l'empleat i els seus projectes en UNA SOLA consulta SQL.
+        // Com que projects és LAZY, sense això accedir a getProjects() fora de la sessió
+        // llançaria LazyInitializationException.
+        // Paràmetre amb nom (:id): mai es concatenen valors dins d'una consulta.
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT e FROM Employee e LEFT JOIN FETCH e.projects WHERE e.employeeId = :id",
+                    Employee.class)
+                .setParameter("id", employeeId)
+                .uniqueResult());
+    }
+
+    public static Employee getEmployeeWithContactsAndProjects(Long employeeId) {
+        // Dues col·leccions: millor DUES consultes dins la MATEIXA sessió que un sol JOIN FETCH doble.
+        // Amb un sol SELECT es multiplicarien les files (contactes x projectes: producte cartesià).
+        // La sessió garanteix que les dues consultes retornen el MATEIX objecte Employee,
+        // de manera que al final té les dues col·leccions carregades.
+        return factory.fromSession(session -> {
+            Employee employee = session.createQuery(
+                    "SELECT e FROM Employee e LEFT JOIN FETCH e.contacts WHERE e.employeeId = :id",
+                    Employee.class)
+                .setParameter("id", employeeId)
+                .uniqueResult();
+            if (employee == null) return null;
+            session.createQuery(
+                    "SELECT e FROM Employee e LEFT JOIN FETCH e.projects WHERE e.employeeId = :id",
+                    Employee.class)
+                .setParameter("id", employeeId)
+                .uniqueResult();
+            return employee;
+        });
+    }
+
+    public static Project getProjectWithEmployees(Long projectId) {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT p FROM Project p LEFT JOIN FETCH p.employees WHERE p.projectId = :id",
+                    Project.class)
+                .setParameter("id", projectId)
+                .uniqueResult());
+    }
+
+    // Una sola consulta que ja porta els projectes de cada empleat (evita el problema N+1).
+    // Des de Hibernate 6 no cal DISTINCT: els resultats d'un JOIN FETCH ja no surten repetits.
+    public static List<Employee> findAllEmployeesWithProjects() {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT e FROM Employee e LEFT JOIN FETCH e.projects ORDER BY e.employeeId",
+                    Employee.class)
+                .getResultList());
+    }
+
+    public static List<Project> findAllProjectsWithEmployees() {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT p FROM Project p LEFT JOIN FETCH p.employees ORDER BY p.projectId",
+                    Project.class)
+                .getResultList());
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // CONSULTES HQL
+    // ═══════════════════════════════════════════════════════════════════
+
+    // HQL aprofita la relació: "JOIN e.projects p" sense indicar la taula pont ni les claus.
+    public static List<Employee> findEmployeesByProjectName(String projectName) {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT e FROM Employee e JOIN e.projects p WHERE p.name = :name ORDER BY e.lastName, e.firstName",
+                    Employee.class)
+                .setParameter("name", projectName)
+                .getResultList());
+    }
+
+    // JOIN normal (no FETCH): un empleat amb dos emails sortiria dues vegades. Per això DISTINCT.
+    public static List<Employee> findEmployeesByContactType(String contactType) {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT DISTINCT e FROM Employee e JOIN e.contacts c WHERE c.contactType = :type ORDER BY e.employeeId",
+                    Employee.class)
+                .setParameter("type", contactType)
+                .getResultList());
+    }
+
+    public static List<Contact> findContactsByEmployeeAndType(Long employeeId, String contactType) {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT c FROM Contact c WHERE c.employee.employeeId = :id AND c.contactType = :type ORDER BY c.contactId",
+                    Contact.class)
+                .setParameter("id", employeeId)
+                .setParameter("type", contactType)
+                .getResultList());
+    }
+
+    // Paràmetre de tipus enum: Hibernate el converteix al text que hi ha a la BBDD.
+    public static List<Project> findProjectsByStatus(ProjectStatus status) {
+        return factory.fromSession(session ->
+            session.createQuery("FROM Project p WHERE p.status = :status ORDER BY p.name", Project.class)
+                .setParameter("status", status)
+                .getResultList());
+    }
+
+    // IS EMPTY: col·lecció sense elements (Hibernate genera un NOT EXISTS sobre la taula pont).
+    public static List<Employee> findEmployeesWithoutProjects() {
+        return factory.fromSession(session ->
+            session.createQuery("FROM Employee e WHERE e.projects IS EMPTY ORDER BY e.employeeId", Employee.class)
+                .getResultList());
+    }
+
+    // Companys: empleats que comparteixen com a mínim un projecte amb l'empleat indicat.
+    // Es recorre la relació N:M en els dos sentits: empleat -> projectes -> empleats.
+    public static List<Employee> findColleagues(Long employeeId) {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT DISTINCT other FROM Employee e JOIN e.projects p JOIN p.employees other "
+                  + "WHERE e.employeeId = :id AND other.employeeId <> :id ORDER BY other.employeeId",
+                    Employee.class)
+                .setParameter("id", employeeId)
+                .getResultList());
+    }
+
+    // Agregació amb GROUP BY i construcció d'un DTO (record) amb "SELECT new".
+    // LEFT JOIN: els projectes sense empleats també surten (amb 0).
+    public static List<ProjectHeadcount> countEmployeesPerProject() {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT new com.project.dao.ProjectHeadcount(p.name, COUNT(e)) "
+                  + "FROM Project p LEFT JOIN p.employees e "
+                  + "GROUP BY p.projectId, p.name ORDER BY COUNT(e) DESC, p.name",
+                    ProjectHeadcount.class)
+                .getResultList());
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // CRUD - DELETE (Eliminació d'entitats)
+    // ═══════════════════════════════════════════════════════════════════
+
+    // Employee és el PROPIETARI de la relació N:M: en esborrar-lo, Hibernate esborra
+    // automàticament les seves files de la taula pont. Els projectes NO s'esborren
+    // (no hi ha CascadeType.REMOVE). Els contactes sí (CascadeType.ALL a la relació 1:N).
+    public static boolean deleteEmployee(Long employeeId) {
+        return factory.fromTransaction(session -> {
+            Employee employee = session.find(Employee.class, employeeId);
+            if (employee == null) return false;
+            session.remove(employee);
+            return true;
+        });
+    }
+
+    // Project és el costat INVERS: Hibernate NO toca la taula pont en esborrar-lo.
+    // Cal desvincular-lo abans de tots els empleats; si no, quedarien files òrfenes a
+    // employee_project (o, amb claus foranes actives com a MySQL, l'esborrat fallaria).
+    public static boolean deleteProject(Long projectId) {
+        return factory.fromTransaction(session -> {
+            Project project = session.find(Project.class, projectId);
+            if (project == null) return false;
+            project.removeAllEmployees();
+            session.remove(project);
+            return true;
+        });
+    }
+
+    // orphanRemoval: n'hi ha prou de treure el contacte de la col·lecció per esborrar-lo.
+    public static boolean removeContactFromEmployee(Long employeeId, Long contactId) {
+        return factory.fromTransaction(session -> {
+            Employee employee = findOrThrow(session, Employee.class, employeeId);
+            Contact contact = session.find(Contact.class, contactId);
+            if (contact == null || !employee.getContacts().contains(contact)) return false;
+            employee.removeContact(contact);
+            return true;
+        });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // UTILITATS
+    // ═══════════════════════════════════════════════════════════════════
+
+    private static <T> T findOrThrow(Session session, Class<T> clazz, Long id) {
+        T entity = (id == null) ? null : session.find(clazz, id);
+        if (entity == null) {
+            throw new IllegalArgumentException(clazz.getSimpleName() + " no trobat amb id: " + id);
         }
-        
-        StringBuilder txt = new StringBuilder();
-        for (Object obj : collection) {
-            if (txt.length() > 0) txt.append("\n");
-            txt.append(obj.toString());
+        return entity;
+    }
+
+    public static <T> String collectionToString(Collection<T> collection) {
+        StringBuilder sb = new StringBuilder();
+        for (T obj : collection) {
+            sb.append(obj.toString()).append("\n");
         }
-        return txt.toString();
+        return sb.toString();
     }
 }

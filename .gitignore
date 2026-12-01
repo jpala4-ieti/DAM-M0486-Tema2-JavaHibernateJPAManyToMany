@@ -1,4 +1,5 @@
 # General
+.vscode
 .DS_Store
 .AppleDouble
 .LSOverride
@@ -30,12 +31,10 @@ bin/*
 Release/
 node_modules
 
-target/
+target/*
 target/classes
 target/maven-status
 
+dependency-reduced-pom.xml
 
-.vscode
 data/*.db
-
-logs/*

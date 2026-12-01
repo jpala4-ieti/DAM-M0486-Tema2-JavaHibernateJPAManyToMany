@@ -3,15 +3,14 @@ package com.project.domain;
 import jakarta.persistence.*;
 import java.io.Serializable;
 import java.util.HashSet;
-import java.util.Objects;
 import java.util.Set;
 
 /**
- * Entitat JPA que representa un projecte.
- * 
- * CONCEPTES CLAU:
- * - És el costat INVERS de la relació ManyToMany amb Employee (té mappedBy)
- * - Employee és el propietari perquè defineix @JoinTable
+ * Entitat PROJECT (projecte).
+ *
+ * És el costat INVERS de la relació N:M amb Employee (té mappedBy).
+ * Hibernate NOMÉS mira el costat propietari (Employee.projects) per escriure la taula pont:
+ * afegir un empleat només a project.getEmployees() NO es desa a la BBDD.
  */
 @Entity
 @Table(name = "projects")
@@ -21,173 +20,89 @@ public class Project implements Serializable {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
-    @Column(name = "id")
-    private Long projectId;  // CANVIAT: de long a Long
+    @Column(name = "projectId")
+    private Long projectId;
 
-    /**
-     * Nom del projecte.
-     * Sense @Column explícit, JPA crea una columna "name" automàticament.
-     */
-    @Column(nullable = false, length = 100)  // AFEGIT: constraints
+    // unique = true: no hi pot haver dos projectes amb el mateix nom (restricció UNIQUE).
+    @Column(name = "name", nullable = false, unique = true, length = 100)
     private String name;
 
-    /**
-     * Descripció detallada del projecte.
-     */
-    @Column(length = 500)  // AFEGIT: limit de longitud
+    @Column(name = "description", length = 500)
     private String description;
-    
-    /**
-     * Estat del projecte.
-     * Podria ser un ENUM per major seguretat de tipus.
-     */
-    @Column(name = "status", length = 20)
-    private String status;  // Ex: "ACTIU", "COMPLETAT", "PLANIFICAT"
 
-    /**
-     * RELACIÓ MANY-TO-MANY INVERSA AMB EMPLOYEE
-     * 
-     * @ManyToMany:
-     *   - mappedBy = "projects": Indica que Employee.projects és el propietari
-     *     (Employee té el @JoinTable, per tant controla la relació)
-     *   - fetch = LAZY: RECOMANAT per rendiment
-     * 
-     * NO POSAR CASCADE aquí! El propietari (Employee) ja ho gestiona.
-     * Si posem cascade aquí, podríem tenir comportaments inesperats.
-     * 
-     * IMPORTANT: Aquest costat NO pot afegir/eliminar relacions directament a BD.
-     * Cal fer-ho sempre des del costat propietari (Employee).
-     */
-    @ManyToMany(
-        mappedBy = "projects",     // Employee és el propietari
-        fetch = FetchType.LAZY     // CANVIAT: de EAGER a LAZY
-    )
+    // @Enumerated(STRING): es desa el text "ACTIU", "PLANIFICAT"...
+    // Sense aquesta anotació es desaria la posició (0, 1, 2) i canviar l'ordre de l'enum
+    // corrompria les dades.
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", nullable = false, length = 20)
+    private ProjectStatus status;
+
+    // RELACIÓ MANY-TO-MANY, costat INVERS:
+    // - mappedBy = "projects": el camp "projects" d'Employee és qui defineix la taula pont.
+    // - Sense cascade: el propietari ja s'encarrega de la relació.
+    @ManyToMany(mappedBy = "projects", fetch = FetchType.LAZY)
     private Set<Employee> employees = new HashSet<>();
 
-    /**
-     * Constructor per defecte - OBLIGATORI per JPA.
-     */
     public Project() {}
 
-    /**
-     * Constructor amb camps bàsics.
-     */
-    public Project(String name, String description, String status) {
+    public Project(String name, String description, ProjectStatus status) {
         this.name = name;
         this.description = description;
         this.status = status;
     }
 
-    // ===================== GETTERS I SETTERS =====================
-    
-    public Long getProjectId() {  // CANVIAT: retorna Long
-        return projectId;
-    }
+    // ═══════════════════════════════════════════════════════════════════
+    // GETTERS I SETTERS
+    // ═══════════════════════════════════════════════════════════════════
 
-    public void setProjectId(Long projectId) {  // CANVIAT: rep Long
-        this.projectId = projectId;
-    }
+    public Long getProjectId() { return projectId; }
+    public void setProjectId(Long projectId) { this.projectId = projectId; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public String getDescription() { return description; }
+    public void setDescription(String description) { this.description = description; }
+    public ProjectStatus getStatus() { return status; }
+    public void setStatus(ProjectStatus status) { this.status = status; }
+    public Set<Employee> getEmployees() { return employees; }
 
-    public String getName() {
-        return name;
-    }
+    // ═══════════════════════════════════════════════════════════════════
+    // MÈTODES D'AJUDA
+    // ═══════════════════════════════════════════════════════════════════
 
-    public void setName(String name) {
-        this.name = name;
-    }
-
-    public String getDescription() {
-        return description;
-    }
-
-    public void setDescription(String description) {
-        this.description = description;
-    }
-
-    public String getStatus() {
-        return status;
-    }
-
-    public void setStatus(String status) {
-        this.status = status;
-    }
-
-    public Set<Employee> getEmployees() {
-        return employees;
-    }
-
-    public void setEmployees(Set<Employee> employees) {
-        this.employees = employees;
-    }
-
-    // ===================== MÈTODES HELPER =====================
-    
-    /**
-     * Afegeix un empleat al projecte.
-     * 
-     * NOTA IMPORTANT: Com Project és el costat INVERS (mappedBy),
-     * per persistir la relació correctament, cal fer-ho des de Employee!
-     * Aquest mètode és útil per mantenir consistència en memòria,
-     * però la persistència real la fa Employee.addProject().
-     */
+    // Deleguen en Employee: la lògica de la relació és en un sol lloc (el propietari)
+    // i així el canvi també queda al costat que Hibernate desa.
     public void addEmployee(Employee employee) {
-        employees.add(employee);
-        employee.getProjects().add(this);
+        employee.addProject(this);
     }
 
-    /**
-     * Elimina un empleat del projecte.
-     */
     public void removeEmployee(Employee employee) {
-        employees.remove(employee);
-        employee.getProjects().remove(this);
+        employee.removeProject(this);
     }
 
-    /**
-     * Comprova si un empleat està assignat.
-     */
-    public boolean hasEmployee(Employee employee) {
-        return employees.contains(employee);
+    // Abans d'esborrar un projecte cal treure'l de tots els empleats:
+    // si no, quedarien files a la taula pont apuntant a un projecte que ja no existeix.
+    public void removeAllEmployees() {
+        for (Employee employee : new HashSet<>(employees)) {
+            removeEmployee(employee);
+        }
     }
 
+    // toString() sense la col·lecció d'empleats (vegeu Employee.toString()).
     @Override
     public String toString() {
-        StringBuilder sb = new StringBuilder();
-        sb.append(String.format("Project[id=%d, name='%s', status='%s'", 
-            projectId, name, status));
-        
-        // Només mostrem IDs dels empleats per evitar recursió
-        if (employees != null && !employees.isEmpty()) {
-            sb.append(", employees={");
-            boolean first = true;
-            for (Employee emp : employees) {
-                if (!first) sb.append(", ");
-                sb.append(String.format("%s %s", emp.getFirstName(), emp.getLastName()));
-                first = false;
-            }
-            sb.append("}");
-        }
-        
-        sb.append("]");
-        return sb.toString();
+        return String.format("Project [ID=%d, Nom=%s, Estat=%s]", projectId, name, status);
     }
 
+    // Mateix criteri que Employee: igualtat per id i hashCode constant.
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
-        if (o == null || getClass() != o.getClass()) return false;
-        Project project = (Project) o;
-        
-        if (this.projectId != null && project.projectId != null) {
-            return Objects.equals(projectId, project.projectId);
-        }
-        
-        // Identificador de negoci: nom del projecte (hauria de ser únic)
-        return Objects.equals(name, project.name);
+        if (!(o instanceof Project other)) return false;
+        return projectId != null && projectId.equals(other.getProjectId());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(name);
+        return Project.class.hashCode();
     }
 }
