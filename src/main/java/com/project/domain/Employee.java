@@ -2,15 +2,18 @@ package com.project.domain;
 
 import jakarta.persistence.*;
 import java.io.Serializable;
+import java.time.LocalDate;
 import java.util.HashSet;
 import java.util.Set;
 
 /**
  * Entitat EMPLOYEE (empleat).
  *
- * Participa en dues relacions bidireccionals:
- * - 1:N amb Contact  -> Employee és el costat INVERS (mappedBy). La FK és a la taula contacts.
- * - N:M amb Project  -> Employee és el costat PROPIETARI (@JoinTable). Gestiona la taula pont.
+ * Participa en dues relacions N:M, cadascuna modelada d'una manera:
+ * - N:M amb Project, amb @ManyToMany "pur": Employee és el costat PROPIETARI (@JoinTable)
+ *   i Hibernate gestiona la taula pont employee_project.
+ * - N:M amb Course, a través de l'ENTITAT D'ASSOCIACIÓ Enrollment (la relació té dades pròpies):
+ *   Employee 1 ── N Enrollment N ── 1 Course. Aquí Employee és el costat INVERS (mappedBy).
  *
  * Les anotacions són de JPA (jakarta.persistence); qui les llegeix i genera el SQL és Hibernate.
  */
@@ -38,15 +41,18 @@ public class Employee implements Serializable {
     @Column(name = "salary")
     private int salary;
 
-    // RELACIÓ ONE-TO-MANY (un empleat té molts contactes). Costat INVERS:
-    // - mappedBy = "employee": la relació la mapeja el camp "employee" de Contact (propietari).
-    // - CascadeType.ALL + orphanRemoval: relació PARE-FILL. Un contacte no té sentit sense empleat.
-    // - LAZY és el valor per defecte de @OneToMany; l'escrivim perquè quedi clar.
+    // RELACIÓ ONE-TO-MANY amb l'entitat d'associació Enrollment. Costat INVERS:
+    // - mappedBy = "employee": la FK employee_id és a la taula enrollments.
+    // - CascadeType.ALL + orphanRemoval: les inscripcions són l'historial de l'EMPLEAT.
+    //   Si s'esborra l'empleat, s'esborren; si es treu una inscripció de la col·lecció, també.
+    // - Al costat de Course NO hi ha cascade: un curs no pot esborrar inscripcions d'empleats.
     @OneToMany(mappedBy = "employee", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
-    private Set<Contact> contacts = new HashSet<>();
+    private Set<Enrollment> enrollments = new HashSet<>();
 
     // RELACIÓ MANY-TO-MANY (un empleat treballa en molts projectes i un projecte té molts empleats).
-    // Employee és el costat PROPIETARI perquè defineix @JoinTable:
+    // Employee és el costat PROPIETARI perquè defineix @JoinTable. Quin costat ha de ser
+    // propietari és una decisió de disseny: es tria el costat des del qual es modificarà la
+    // relació habitualment (aquí, "assignar projectes a un empleat").
     // - name: nom de la taula pont (intermèdia).
     // - joinColumns: columna que apunta a AQUESTA entitat (employees).
     // - inverseJoinColumns: columna que apunta a l'ALTRA entitat (projects).
@@ -83,9 +89,9 @@ public class Employee implements Serializable {
     public int getSalary() { return salary; }
     public void setSalary(int salary) { this.salary = salary; }
 
-    // No hi ha setContacts() ni setProjects(): la col·lecció que gestiona Hibernate
+    // No hi ha setEnrollments() ni setProjects(): la col·lecció que gestiona Hibernate
     // no se substitueix mai. Es modifica amb els mètodes d'ajuda de sota.
-    public Set<Contact> getContacts() { return contacts; }
+    public Set<Enrollment> getEnrollments() { return enrollments; }
     public Set<Project> getProjects() { return projects; }
 
     public String getFullName() { return firstName + " " + lastName; }
@@ -94,16 +100,22 @@ public class Employee implements Serializable {
     // MÈTODES D'AJUDA: mantenen sincronitzats ELS DOS costats de cada relació
     // ═══════════════════════════════════════════════════════════════════
 
-    // 1:N -> contact.setEmployee(this) és el que fa que Hibernate escrigui la FK.
-    public void addContact(Contact contact) {
-        contacts.add(contact);
-        contact.setEmployee(this);
+    // ENTITAT D'ASSOCIACIÓ: crea la inscripció i l'afegeix als DOS costats (empleat i curs).
+    // En fer commit, el CASCADE d'enrollments la desa (no cal persist()).
+    public Enrollment enrollIn(Course course, LocalDate date) {
+        Enrollment enrollment = new Enrollment(this, course, date);
+        enrollments.add(enrollment);
+        course.getEnrollments().add(enrollment);
+        return enrollment;
     }
 
-    // Amb orphanRemoval = true, el contacte tret s'esborra de la BBDD en fer commit.
-    public void removeContact(Contact contact) {
-        contacts.remove(contact);
-        contact.setEmployee(null);
+    // Amb orphanRemoval = true, la inscripció treta s'esborra de la BBDD en fer commit.
+    public void removeEnrollment(Enrollment enrollment) {
+        enrollments.remove(enrollment);
+        if (enrollment.getCourse() != null) {
+            enrollment.getCourse().getEnrollments().remove(enrollment);
+        }
+        enrollment.detach();
     }
 
     // N:M -> projects.add(project) és el que fa que Hibernate escrigui la fila a la taula pont,

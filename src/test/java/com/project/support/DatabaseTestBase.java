@@ -40,9 +40,9 @@ public abstract class DatabaseTestBase {
 
     @BeforeEach
     protected void cleanDatabase() {
-        // Ordre: primer les taules que tenen claus foranes (taula pont i contactes).
+        // Ordre: primer les taules que tenen claus foranes (taula pont i inscripcions).
         sessionFactory().inTransaction(session -> {
-            for (String table : List.of("employee_project", "contacts", "employees", "projects")) {
+            for (String table : List.of("employee_project", "enrollments", "employees", "projects", "courses")) {
                 session.createNativeMutationQuery("DELETE FROM " + table).executeUpdate();
             }
         });

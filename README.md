@@ -1,11 +1,11 @@
-# Exemple Hibernate JPA Many To Many (Empleats, Contactes i Projectes)
+# Exemple Hibernate JPA Many To Many (Empleats, Projectes i Cursos)
 
 ![Tests](https://github.com/jpala4-ieti/DAM-M0486-Tema2-JavaHibernateJPAManyToMany/actions/workflows/maven.yml/badge.svg)
 
-Exemple de relacions JPA amb Hibernate 7.4 i Java 21:
+Exemple de les **dues maneres de modelar una relació N:M** amb JPA, Hibernate 7.4 i Java 21:
 
-- **Employee 1:N Contact**: relació pare-fill (`cascade = ALL`, `orphanRemoval = true`).
-- **Employee N:M Project**: relació molts a molts amb taula pont `employee_project`. **Employee és el propietari** (`@JoinTable`) i Project el costat invers (`mappedBy`).
+- **Employee N:M Project, amb `@ManyToMany`**: taula pont `employee_project` que només té les dues claus foranes i que gestiona Hibernate. **Employee és el propietari** (`@JoinTable`) i Project el costat invers (`mappedBy`).
+- **Employee N:M Course, amb l'entitat d'associació `Enrollment`**: la relació té dades pròpies (data d'inscripció, data de finalització, nota, activa) i regles de negoci (places, no repetir inscripcions actives). Es modela com `Employee 1 ── N Enrollment N ── 1 Course`, amb dues `@ManyToOne`.
 
 És la continuació de l'exemple [DAM-M0486-Tema2-JavaHibernateJPAOneToMany](https://github.com/jpala4-ieti/DAM-M0486-Tema2-JavaHibernateJPAOneToMany) i segueix les mateixes convencions.
 
@@ -19,7 +19,8 @@ src/main/java/com/project/
 ├── domain/                   # Entitats JPA
 │   ├── Employee.java         # Propietari de la relació N:M
 │   ├── Project.java          # Costat invers de la relació N:M
-│   ├── Contact.java          # Propietari de la relació 1:N (té la FK)
+│   ├── Course.java           # Curs de formació
+│   ├── Enrollment.java       # Entitat d'associació Employee <-> Course (dues @ManyToOne)
 │   └── ProjectStatus.java    # Enum desat com a text (@Enumerated)
 ├── dao/
 │   ├── Manager.java          # Accés a dades (CRUD, relacions i consultes HQL)
@@ -31,7 +32,7 @@ src/main/java/com/project/
 
 ![Esquema de la BD](doc/esquema-bd.svg)
 
-L'esquema és a la carpeta `doc` en tres formats: `esquema-bd.mmd` (font Mermaid, per modificar-lo), `esquema-bd.svg` i `esquema-bd.png`. Correspon a les taules que genera Hibernate amb SQLite. Fixa't que la taula pont té una clau primària composta (`employee_id`, `project_id`): per això una mateixa assignació no es pot repetir.
+L'esquema és a la carpeta `doc` en tres formats: `esquema-bd.mmd` (font Mermaid, per modificar-lo), `esquema-bd.svg` i `esquema-bd.png`. Correspon a les taules que genera Hibernate amb SQLite. Fixa't en la diferència entre les dues taules intermèdies: `employee_project` té una clau primària composta (`employee_id`, `project_id`), i per això una assignació no es pot repetir; `enrollments` té clau pròpia i columnes pròpies.
 
 La taula pont no és una entitat: la crea i la gestiona Hibernate a partir de `@JoinTable`.
 Amb SQLite, Hibernate crea les columnes de clau forana però no les restriccions; amb MySQL sí.
@@ -44,26 +45,43 @@ Amb SQLite, Hibernate crea les columnes de clau forana però no les restriccions
 |---|---|---|
 | Costat propietari | `Employee.projects` amb `@JoinTable` | Hibernate **només** mira aquest costat per escriure la taula pont |
 | Costat invers | `Project.employees` amb `mappedBy` | Afegir només aquí **no es desa** (hi ha un test que ho demostra) |
-| Mètodes d'ajuda | `addProject`, `removeProject`, `addContact`... | Mantenen els dos costats sincronitzats en memòria |
+| Mètodes d'ajuda | `addProject`, `removeProject`, `enrollIn`, `removeEnrollment` | Mantenen els dos costats sincronitzats en memòria |
 | Cascades en N:M | `PERSIST` i `MERGE`, **mai** `REMOVE` ni `ALL` | Esborrar un empleat no ha d'esborrar projectes compartits |
 | Esborrar el costat invers | `Manager.deleteProject` | Cal desvincular el projecte dels empleats abans d'esborrar-lo |
 | `Set` i no `List` | Totes les col·leccions | Sense duplicats a la taula pont i sense `MultipleBagFetchException` |
 | LAZY + `JOIN FETCH` | `getEmployeeWithProjects`, `findAllEmployeesWithProjects` | Evita `LazyInitializationException` i el problema N+1 |
 | `equals`/`hashCode` per id | Totes les entitats | `hashCode` constant: l'entitat es troba al `Set` abans i després de desar-la |
 | `@Enumerated(STRING)` | `Project.status` | Es desa el text (`ACTIU`), no la posició |
+| Regles a l'entitat | `Enrollment.complete()` | L'estat només canvia amb mètodes que validen; el Manager carrega i crida |
+
+### Quan `@ManyToMany` no n'hi ha prou
+
+| | `@ManyToMany` (Employee ↔ Project) | Entitat d'associació (Employee ↔ Course) |
+|---|---|---|
+| Taula intermèdia | `employee_project`: només les dues FK | `enrollments`: id propi, dues FK i columnes pròpies |
+| Qui la gestiona | Hibernate, a partir de `@JoinTable` | Nosaltres, com qualsevol entitat |
+| Dades de la relació | Cap | Data d'inscripció, data de finalització, nota, activa |
+| Repetir la parella | No (clau primària composta) | Sí: un empleat pot tornar a fer un curs acabat |
+| Mapeig | `@ManyToMany` + `@JoinTable` / `mappedBy` | Dues `@ManyToOne` a Enrollment i dues `@OneToMany(mappedBy)` |
+| Quan fer-la servir | La relació és només "està relacionat amb" | La relació té atributs, estat o historial |
+
+En cas de dubte, l'entitat d'associació és l'opció més flexible: si més endavant la relació necessita una dada nova, n'hi ha prou d'afegir una columna. Passar d'un `@ManyToMany` a una entitat d'associació obliga a canviar el model i el codi que l'utilitza.
+
+Cascades de l'entitat d'associació: les inscripcions són l'historial de l'**empleat** (`cascade = ALL`, `orphanRemoval = true` a `Employee.enrollments`). `Course.enrollments` no té cascade: esborrar un curs amb inscripcions no es permet.
 
 ### Mètodes del Manager
 
 | Tipus | Mètodes |
 |---|---|
-| Crear | `addEmployee`, `addProject`, `addContactToEmployee` |
-| Actualitzar | `updateEmployee`, `updateProject`, `updateContact` |
-| Relació N:M | `assignEmployeeToProject`, `unassignEmployeeFromProject`, `updateEmployeeProjects` |
-| Llegir | `findAll`, `findById`, `getEmployeeWithProjects`, `getEmployeeWithContactsAndProjects`, `getProjectWithEmployees`, `findAllEmployeesWithProjects`, `findAllProjectsWithEmployees` |
-| Consultes HQL | `findEmployeesByProjectName`, `findEmployeesByContactType`, `findContactsByEmployeeAndType`, `findProjectsByStatus`, `findEmployeesWithoutProjects`, `findColleagues`, `countEmployeesPerProject` |
-| Esborrar | `deleteEmployee`, `deleteProject`, `removeContactFromEmployee` |
+| Crear | `addEmployee`, `addProject`, `addCourse` |
+| Actualitzar | `updateEmployee`, `updateProject` |
+| Relació N:M (`@ManyToMany`) | `assignEmployeeToProject`, `unassignEmployeeFromProject`, `updateEmployeeProjects` |
+| Entitat d'associació | `enrollEmployee`, `completeEnrollment`, `cancelEnrollment` |
+| Llegir | `findAll`, `findById`, `getEmployeeWithProjects`, `getEmployeeWithEnrollmentsAndProjects`, `getProjectWithEmployees`, `findAllEmployeesWithProjects`, `findAllProjectsWithEmployees` |
+| Consultes HQL | `findEmployeesByProjectName`, `findActiveEnrollments`, `findEnrollmentHistory`, `findEmployeesWhoPassed`, `findCoursesWithFreeSeats`, `findProjectsByStatus`, `findEmployeesWithoutProjects`, `findColleagues`, `countEmployeesPerProject` |
+| Esborrar | `deleteEmployee`, `deleteProject`, `deleteCourse` |
 
-Criteri d'errors: actualitzar o esborrar un id inexistent retorna `false`; crear una relació amb una entitat inexistent llança `IllegalArgumentException` i la transacció fa *rollback*.
+Criteri d'errors: actualitzar o esborrar un id inexistent retorna `false`; crear una relació amb una entitat inexistent llança `IllegalArgumentException`; incomplir una regla de negoci (curs ple, inscripció ja acabada...) llança `IllegalStateException`. En els dos últims casos la transacció fa *rollback*.
 
 ---
 
@@ -100,10 +118,10 @@ Els tests fan servir la mateixa base de dades (SQLite) però en un altre fitxer:
 
 | Classe | Què comprova |
 |---|---|
-| `domain.DomainModelTest` | Mètodes d'ajuda, `equals`/`hashCode` i `toString` (sense BBDD) |
-| `dao.SchemaTest` | Taules i columnes generades, clau autoincremental, enum com a text, `UNIQUE` |
-| `dao.EmployeeCrudTest` | CRUD d'empleats, cascades i `LazyInitializationException` |
-| `dao.ContactTest` | Relació 1:N, `orphanRemoval` i `NOT NULL` a la FK |
+| `domain.DomainModelTest` | Mètodes d'ajuda, regles d'`Enrollment`, `equals`/`hashCode` i `toString` (sense BBDD) |
+| `dao.SchemaTest` | Taules i columnes generades, claus primàries (composta i pròpia), clau autoincremental, enum com a text, `UNIQUE` |
+| `dao.EmployeeCrudTest` | CRUD d'empleats, cascades (taula pont i inscripcions) i `LazyInitializationException` |
+| `dao.EnrollmentTest` | Entitat d'associació: regles de negoci, *rollback*, `orphanRemoval`, consultes amb dos `JOIN FETCH` i subconsulta |
 | `dao.ProjectCrudTest` | CRUD de projectes i esborrat del costat invers |
 | `dao.ManyToManyTest` | Taula pont, propietari vs invers, `CascadeType.PERSIST`, *rollback* |
 | `dao.QueryTest` | Consultes HQL, `DISTINCT`, `IS EMPTY`, `GROUP BY`, JOIN FETCH i problema N+1 |
@@ -129,6 +147,7 @@ mvn test "-Dtest=*CrudTest"
 ### SQLite (per defecte)
 - Fitxer: `./data/database.db` (Main) i `./data/database-test.db` (tests).
 - `hibernate.hbm2ddl.auto=create`: les taules es tornen a crear a cada execució.
+- SQLite no té tipus de data: Hibernate desa els `LocalDate` com a número (mil·lisegons). Amb MySQL es creen columnes `date`.
 - `hibernate.column_ordering_strategy=legacy`: **no s'ha de treure**. Amb Hibernate 7.4 i SQLite, sense aquesta línia la clau primària de les taules amb camps `int` es desa a NULL (vegeu la presentació A2.2). Hi ha un test que ho comprova.
 
 ### MySQL amb Docker
@@ -154,6 +173,7 @@ docker-compose down      # aturar
 | Es perden projectes en esborrar un empleat | `CascadeType.REMOVE` o `ALL` en un `@ManyToMany` | Només `PERSIST` i `MERGE` |
 | `StackOverflowError` a `toString()` | El `toString()` recorre la relació bidireccional | No incloure col·leccions al `toString()` |
 | `MultipleBagFetchException` | Dues col·leccions `List` amb `JOIN FETCH` | Fer servir `Set`, o dues consultes a la mateixa sessió |
+| `FetchNotFoundException` en llegir inscripcions | S'ha esborrat un curs que tenia inscripcions (SQLite no té FK reals que ho impedeixin) | Comprovar-ho abans d'esborrar, com fa `deleteCourse` |
 | Clau primària a NULL amb SQLite | Falta `hibernate.column_ordering_strategy=legacy` | Afegir-la a `hibernate.properties` |
 
 ---

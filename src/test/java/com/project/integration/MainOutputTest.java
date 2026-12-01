@@ -45,6 +45,29 @@ class MainOutputTest {
     }
 
     @Test
+    @DisplayName("Fase 2: les regles de negoci de les inscripcions rebutgen les operacions no vàlides")
+    void enrollmentRules() {
+        assertAll(
+            () -> assertTrue(output.contains("[REBUTJAT] Pere a Hibernate (2 places ocupades)")),
+            () -> assertTrue(output.contains("[REBUTJAT] Joan a Hibernate per segona vegada")),
+            () -> assertTrue(output.contains("[REBUTJAT] Tornar a acabar una inscripció ja acabada")),
+            () -> assertTrue(output.contains("[REBUTJAT] Esborrar el curs Hibernate")),
+            () -> assertFalse(output.contains("[OK]"), "Cap acció no vàlida s'ha d'haver acceptat"));
+    }
+
+    @Test
+    @DisplayName("Fase 2: inscripcions actives, historial amb la parella repetida i places lliures")
+    void enrollmentResults() {
+        assertAll(
+            () -> assertTrue(output.contains("Pere Soler -> Hibernate (des del 2026-11-02)")),
+            () -> assertTrue(output.contains("Java 21: Enrollment [ID=3, Data=2026-09-14, Activa=false, Nota=4]")),
+            () -> assertTrue(output.contains("Java 21: Enrollment [ID=5, Data=2026-11-02, Activa=true, Nota=-]")),
+            () -> assertTrue(output.contains("Cursos amb places lliures: [Java 21, Scrum]")),
+            () -> assertTrue(output.contains("Han aprovat Hibernate: [Marta Ferrer]")),
+            () -> assertTrue(output.contains("Inscripcions: 3 [Hibernate (nota 8), Java 21 (activa), Java 21 (nota 4)]")));
+    }
+
+    @Test
     @DisplayName("Assignar dues vegades el mateix projecte retorna false")
     void repeatedAssignment() {
         assertTrue(output.contains("Assignar de nou Joan a Web Corporativa? false"));

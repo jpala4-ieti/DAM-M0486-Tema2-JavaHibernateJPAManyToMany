@@ -27,6 +27,12 @@ class SchemaTest extends DatabaseTestBase {
                 .getResultList());
     }
 
+    private static List<String> primaryKey(String table) {
+        return sessionFactory().fromSession(session ->
+            session.createNativeQuery("SELECT name FROM pragma_table_info('" + table + "') WHERE pk > 0 ORDER BY pk", String.class)
+                .getResultList());
+    }
+
     private static List<String> columns(String table) {
         return sessionFactory().fromSession(session ->
             session.createNativeQuery("SELECT name FROM pragma_table_info('" + table + "') ORDER BY name", String.class)
@@ -34,9 +40,9 @@ class SchemaTest extends DatabaseTestBase {
     }
 
     @Test
-    @DisplayName("Es creen les tres taules d'entitats i la taula pont")
+    @DisplayName("Es creen quatre taules d'entitats i la taula pont (que no és cap entitat)")
     void tablesExist() {
-        assertEquals(List.of("contacts", "employee_project", "employees", "projects"), tables());
+        assertEquals(List.of("courses", "employee_project", "employees", "enrollments", "projects"), tables());
     }
 
     @Test
@@ -46,10 +52,18 @@ class SchemaTest extends DatabaseTestBase {
     }
 
     @Test
-    @DisplayName("La clau forana de la relació 1:N és a la taula contacts (@JoinColumn)")
-    void contactsHasForeignKeyColumn() {
-        assertTrue(columns("contacts").contains("employee_id"));
-        assertFalse(columns("employees").contains("contact_id"), "El costat invers no té columna");
+    @DisplayName("L'entitat d'associació té id propi, les dues FK i columnes pròpies")
+    void associationEntityColumns() {
+        assertEquals(List.of("active", "completionDate", "course_id", "employee_id", "enrollmentDate", "enrollmentId", "grade"),
+            columns("enrollments"));
+        assertFalse(columns("courses").contains("enrollment_id"), "El costat invers no té columna");
+    }
+
+    @Test
+    @DisplayName("La taula pont té clau primària composta; enrollments té una clau pròpia")
+    void primaryKeys() {
+        assertEquals(List.of("employee_id", "project_id"), primaryKey("employee_project"));
+        assertEquals(List.of("enrollmentId"), primaryKey("enrollments"));
     }
 
     @Test
@@ -57,6 +71,7 @@ class SchemaTest extends DatabaseTestBase {
     void collectionsDoNotCreateColumns() {
         assertEquals(List.of("employeeId", "firstName", "lastName", "salary"), columns("employees"));
         assertEquals(List.of("description", "name", "projectId", "status"), columns("projects"));
+        assertEquals(List.of("courseId", "hours", "maxSeats", "title"), columns("courses"));
     }
 
     @Test

@@ -2,12 +2,14 @@ package com.project.dao;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.LocalDate;
 import java.util.List;
 
 import org.hibernate.LazyInitializationException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import com.project.domain.Course;
 import com.project.domain.Employee;
 import com.project.domain.Project;
 import com.project.domain.ProjectStatus;
@@ -91,17 +93,21 @@ class EmployeeCrudTest extends DatabaseTestBase {
     }
 
     @Test
-    @DisplayName("Esborrar un empleat esborra els seus contactes (CascadeType.ALL)")
-    void deleteEmployeeCascadesContacts() {
+    @DisplayName("Esborrar un empleat esborra les seves inscripcions (CascadeType.ALL) però no els cursos")
+    void deleteEmployeeCascadesEnrollments() {
         Employee anna = Manager.addEmployee("Anna", "Roig", 30000);
         Employee pau = Manager.addEmployee("Pau", "Mas", 31000);
-        Manager.addContactToEmployee(anna.getEmployeeId(), "EMAIL", "anna@empresa.cat", null);
-        Manager.addContactToEmployee(anna.getEmployeeId(), "PHONE", "600000000", null);
-        Manager.addContactToEmployee(pau.getEmployeeId(), "EMAIL", "pau@empresa.cat", null);
+        Course java = Manager.addCourse("Java 21", 20, 5);
+        Course scrum = Manager.addCourse("Scrum", 10, 5);
+        LocalDate date = LocalDate.of(2026, 9, 14);
+        Manager.enrollEmployee(anna.getEmployeeId(), java.getCourseId(), date);
+        Manager.enrollEmployee(anna.getEmployeeId(), scrum.getCourseId(), date);
+        Manager.enrollEmployee(pau.getEmployeeId(), java.getCourseId(), date);
 
         Manager.deleteEmployee(anna.getEmployeeId());
 
-        assertEquals(1, countRows("contacts"), "Només queda el contacte d'en Pau");
+        assertEquals(1, countRows("enrollments"), "Només queda la inscripció d'en Pau");
+        assertEquals(2, countRows("courses"));
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.project.dao;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.time.LocalDate;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -14,8 +15,9 @@ import org.hibernate.SessionFactory;
 import org.hibernate.Transaction;
 import org.hibernate.cfg.Configuration;
 
-import com.project.domain.Contact;
+import com.project.domain.Course;
 import com.project.domain.Employee;
+import com.project.domain.Enrollment;
 import com.project.domain.Project;
 import com.project.domain.ProjectStatus;
 
@@ -31,6 +33,8 @@ import com.project.domain.ProjectStatus;
  * CRITERI D'ERRORS:
  * - update / delete d'un id que no existeix: retornen false (no és un error greu).
  * - Crear una relació amb una entitat que no existeix: IllegalArgumentException.
+ * - Una operació que incompleix una regla de negoci (curs ple, inscripció ja acabada...):
+ *   IllegalStateException.
  *   L'excepció surt de fromTransaction/inTransaction, que fa ROLLBACK de tot el que
  *   s'hagués fet dins la mateixa transacció.
  */
@@ -69,8 +73,9 @@ public class Manager {
     private static Configuration newConfiguration() {
         return new Configuration()
                 .addAnnotatedClass(Employee.class)
-                .addAnnotatedClass(Contact.class)
-                .addAnnotatedClass(Project.class);
+                .addAnnotatedClass(Project.class)
+                .addAnnotatedClass(Course.class)
+                .addAnnotatedClass(Enrollment.class);
     }
 
     // Accés a la SessionFactory: els tests la fan servir per comprovar la BBDD
@@ -119,17 +124,11 @@ public class Manager {
         });
     }
 
-    // RELACIÓ 1:N: el contacte es crea a través de l'empleat.
-    public static Contact addContactToEmployee(Long employeeId, String contactType, String value, String description) {
+    public static Course addCourse(String title, int hours, int maxSeats) {
         return factory.fromTransaction(session -> {
-            Employee employee = findOrThrow(session, Employee.class, employeeId);
-            Contact contact = new Contact(contactType, value, description);
-            // El mètode d'ajuda omple els dos costats. Gràcies al CASCADE (ALL) d'Employee.contacts,
-            // el contacte es desa en fer commit sense cridar persist().
-            employee.addContact(contact);
-            // flush(): força l'INSERT ara, perquè el contacte que retornem ja tingui id.
-            session.flush();
-            return contact;
+            Course course = new Course(title, hours, maxSeats);
+            session.persist(course);
+            return course;
         });
     }
 
@@ -159,17 +158,6 @@ public class Manager {
             project.setName(name);
             project.setDescription(description);
             project.setStatus(status);
-            return true;
-        });
-    }
-
-    public static boolean updateContact(Long contactId, String contactType, String value, String description) {
-        return factory.fromTransaction(session -> {
-            Contact contact = session.find(Contact.class, contactId);
-            if (contact == null) return false;
-            contact.setContactType(contactType);
-            contact.setValue(value);
-            contact.setDescription(description);
             return true;
         });
     }
@@ -242,6 +230,69 @@ public class Manager {
     }
 
     // ═══════════════════════════════════════════════════════════════════
+    // ENTITAT D'ASSOCIACIÓ - Inscripcions d'empleats a cursos
+    // ═══════════════════════════════════════════════════════════════════
+
+    // Inscriu un empleat a un curs. Regles de negoci (IllegalStateException si no es compleixen):
+    // - L'empleat no pot tenir ja una inscripció ACTIVA en aquest curs.
+    // - El curs ha de tenir places lliures (inscripcions actives < maxSeats).
+    // Sí que es pot tornar a inscriure a un curs que ja havia acabat (amb @ManyToMany seria impossible).
+    public static Enrollment enrollEmployee(Long employeeId, Long courseId, LocalDate date) {
+        return factory.fromTransaction(session -> {
+            Employee employee = findOrThrow(session, Employee.class, employeeId);
+            Course course = findOrThrow(session, Course.class, courseId);
+
+            // Les comprovacions es fan amb consultes: no cal carregar totes les inscripcions.
+            long alreadyActive = session.createQuery(
+                    "SELECT COUNT(e) FROM Enrollment e WHERE e.employee = :emp AND e.course = :course AND e.active = true",
+                    Long.class)
+                .setParameter("emp", employee)
+                .setParameter("course", course)
+                .getSingleResult();
+            if (alreadyActive > 0) {
+                throw new IllegalStateException(employee.getFullName() + " ja està inscrit/a a " + course.getTitle());
+            }
+
+            long activeInCourse = session.createQuery(
+                    "SELECT COUNT(e) FROM Enrollment e WHERE e.course = :course AND e.active = true", Long.class)
+                .setParameter("course", course)
+                .getSingleResult();
+            if (activeInCourse >= course.getMaxSeats()) {
+                throw new IllegalStateException("El curs " + course.getTitle() + " no té places lliures");
+            }
+
+            // El mètode d'ajuda crea la inscripció i l'afegeix als dos costats.
+            // CascadeType.ALL d'Employee.enrollments la desa en fer commit.
+            Enrollment enrollment = employee.enrollIn(course, date);
+            session.flush(); // força l'INSERT ara, perquè la inscripció que retornem ja tingui id
+            return enrollment;
+        });
+    }
+
+    // Acaba una inscripció activa amb data i nota. La validació és a Enrollment.complete():
+    // la regla viu a l'entitat i el Manager només la carrega i la crida (dirty checking fa l'UPDATE).
+    public static void completeEnrollment(Long enrollmentId, LocalDate date, int grade) {
+        factory.inTransaction(session -> {
+            Enrollment enrollment = findOrThrow(session, Enrollment.class, enrollmentId);
+            enrollment.complete(date, grade);
+        });
+    }
+
+    // Anul·la (esborra) una inscripció ACTIVA. Una inscripció acabada és historial i no s'anul·la.
+    // Es fa a través de l'empleat: orphanRemoval esborra la fila en fer commit.
+    public static boolean cancelEnrollment(Long enrollmentId) {
+        return factory.fromTransaction(session -> {
+            Enrollment enrollment = session.find(Enrollment.class, enrollmentId);
+            if (enrollment == null) return false;
+            if (!enrollment.isActive()) {
+                throw new IllegalStateException("Una inscripció acabada no es pot anul·lar");
+            }
+            enrollment.getEmployee().removeEnrollment(enrollment);
+            return true;
+        });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
     // CRUD - READ (Lectura d'entitats)
     // ═══════════════════════════════════════════════════════════════════
 
@@ -272,14 +323,16 @@ public class Manager {
                 .uniqueResult());
     }
 
-    public static Employee getEmployeeWithContactsAndProjects(Long employeeId) {
+    public static Employee getEmployeeWithEnrollmentsAndProjects(Long employeeId) {
         // Dues col·leccions: millor DUES consultes dins la MATEIXA sessió que un sol JOIN FETCH doble.
-        // Amb un sol SELECT es multiplicarien les files (contactes x projectes: producte cartesià).
+        // Amb un sol SELECT es multiplicarien les files (inscripcions x projectes: producte cartesià).
         // La sessió garanteix que les dues consultes retornen el MATEIX objecte Employee,
         // de manera que al final té les dues col·leccions carregades.
         return factory.fromSession(session -> {
+            // Inscripcions i el curs de cada inscripció (el JOIN FETCH pot continuar per la relació).
             Employee employee = session.createQuery(
-                    "SELECT e FROM Employee e LEFT JOIN FETCH e.contacts WHERE e.employeeId = :id",
+                    "SELECT e FROM Employee e LEFT JOIN FETCH e.enrollments en LEFT JOIN FETCH en.course "
+                  + "WHERE e.employeeId = :id",
                     Employee.class)
                 .setParameter("id", employeeId)
                 .uniqueResult();
@@ -334,23 +387,47 @@ public class Manager {
                 .getResultList());
     }
 
-    // JOIN normal (no FETCH): un empleat amb dos emails sortiria dues vegades. Per això DISTINCT.
-    public static List<Employee> findEmployeesByContactType(String contactType) {
+    // Inscripcions actives amb l'empleat i el curs carregats: dos JOIN FETCH per dues @ManyToOne.
+    // Sense els FETCH, llegir e.getEmployee().getFullName() fora de la sessió petaria (LAZY).
+    public static List<Enrollment> findActiveEnrollments() {
         return factory.fromSession(session ->
             session.createQuery(
-                    "SELECT DISTINCT e FROM Employee e JOIN e.contacts c WHERE c.contactType = :type ORDER BY e.employeeId",
-                    Employee.class)
-                .setParameter("type", contactType)
+                    "SELECT e FROM Enrollment e JOIN FETCH e.employee JOIN FETCH e.course "
+                  + "WHERE e.active = true ORDER BY e.enrollmentDate, e.enrollmentId",
+                    Enrollment.class)
                 .getResultList());
     }
 
-    public static List<Contact> findContactsByEmployeeAndType(Long employeeId, String contactType) {
+    // Historial d'un empleat (actives i acabades), amb el curs carregat.
+    public static List<Enrollment> findEnrollmentHistory(Long employeeId) {
         return factory.fromSession(session ->
             session.createQuery(
-                    "SELECT c FROM Contact c WHERE c.employee.employeeId = :id AND c.contactType = :type ORDER BY c.contactId",
-                    Contact.class)
+                    "SELECT e FROM Enrollment e JOIN FETCH e.course "
+                  + "WHERE e.employee.employeeId = :id ORDER BY e.enrollmentDate, e.enrollmentId",
+                    Enrollment.class)
                 .setParameter("id", employeeId)
-                .setParameter("type", contactType)
+                .getResultList());
+    }
+
+    // Empleats que han aprovat un curs. DISTINCT: si l'han aprovat dues vegades, surten un cop.
+    public static List<Employee> findEmployeesWhoPassed(String courseTitle) {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT DISTINCT emp FROM Enrollment e JOIN e.employee emp JOIN e.course c "
+                  + "WHERE c.title = :title AND e.grade >= 5 ORDER BY emp.employeeId",
+                    Employee.class)
+                .setParameter("title", courseTitle)
+                .getResultList());
+    }
+
+    // Subconsulta: cursos amb menys inscripcions actives que places.
+    public static List<Course> findCoursesWithFreeSeats() {
+        return factory.fromSession(session ->
+            session.createQuery(
+                    "SELECT c FROM Course c WHERE "
+                  + "(SELECT COUNT(e) FROM Enrollment e WHERE e.course = c AND e.active = true) < c.maxSeats "
+                  + "ORDER BY c.title",
+                    Course.class)
                 .getResultList());
     }
 
@@ -399,7 +476,7 @@ public class Manager {
 
     // Employee és el PROPIETARI de la relació N:M: en esborrar-lo, Hibernate esborra
     // automàticament les seves files de la taula pont. Els projectes NO s'esborren
-    // (no hi ha CascadeType.REMOVE). Els contactes sí (CascadeType.ALL a la relació 1:N).
+    // (no hi ha CascadeType.REMOVE). Les seves inscripcions sí (CascadeType.ALL a enrollments).
     public static boolean deleteEmployee(Long employeeId) {
         return factory.fromTransaction(session -> {
             Employee employee = session.find(Employee.class, employeeId);
@@ -422,13 +499,16 @@ public class Manager {
         });
     }
 
-    // orphanRemoval: n'hi ha prou de treure el contacte de la col·lecció per esborrar-lo.
-    public static boolean removeContactFromEmployee(Long employeeId, Long contactId) {
+    // Un curs amb inscripcions (actives o acabades) no s'esborra: es perdria l'historial dels
+    // empleats. Course no té cascade sobre enrollments precisament per això.
+    public static boolean deleteCourse(Long courseId) {
         return factory.fromTransaction(session -> {
-            Employee employee = findOrThrow(session, Employee.class, employeeId);
-            Contact contact = session.find(Contact.class, contactId);
-            if (contact == null || !employee.getContacts().contains(contact)) return false;
-            employee.removeContact(contact);
+            Course course = session.find(Course.class, courseId);
+            if (course == null) return false;
+            if (!course.getEnrollments().isEmpty()) {
+                throw new IllegalStateException("El curs " + course.getTitle() + " té inscripcions i no es pot esborrar");
+            }
+            session.remove(course);
             return true;
         });
     }

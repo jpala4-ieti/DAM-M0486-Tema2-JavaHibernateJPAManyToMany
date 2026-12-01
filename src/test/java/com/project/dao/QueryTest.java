@@ -2,6 +2,7 @@ package com.project.dao;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -12,7 +13,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import com.project.domain.Course;
 import com.project.domain.Employee;
+import com.project.domain.Enrollment;
 import com.project.domain.Project;
 import com.project.domain.ProjectStatus;
 import com.project.support.DatabaseTestBase;
@@ -21,10 +24,10 @@ import com.project.support.DatabaseTestBase;
  * Tests de les consultes HQL.
  *
  * Dades de partida (es creen abans de cada test):
- *   Anna  -> Web, App          (2 emails)
- *   Pau   -> App                (1 telèfon)
- *   Laia  -> App, Intranet      (1 email)
- *   Joan  -> (cap projecte)
+ *   Anna  -> Web, App          Java 21: suspès (4) i després aprovat (9). Scrum: activa
+ *   Pau   -> App                Java 21: aprovat (6)
+ *   Laia  -> App, Intranet      (cap curs)
+ *   Joan  -> (cap projecte)     (cap curs)
  *   Projectes: Web (ACTIU), App (ACTIU), Intranet (PLANIFICAT), Arxiu (COMPLETAT, sense empleats)
  */
 @DisplayName("Consultes HQL")
@@ -49,10 +52,16 @@ class QueryTest extends DatabaseTestBase {
         Manager.updateEmployeeProjects(pau.getEmployeeId(), Set.of(app));
         Manager.updateEmployeeProjects(laia.getEmployeeId(), Set.of(app, intranet));
 
-        Manager.addContactToEmployee(anna.getEmployeeId(), "EMAIL", "anna@empresa.cat", null);
-        Manager.addContactToEmployee(anna.getEmployeeId(), "EMAIL", "anna@gmail.com", null);
-        Manager.addContactToEmployee(pau.getEmployeeId(), "PHONE", "600000000", null);
-        Manager.addContactToEmployee(laia.getEmployeeId(), "EMAIL", "laia@empresa.cat", null);
+        Course java = Manager.addCourse("Java 21", 20, 5);
+        Course scrum = Manager.addCourse("Scrum", 10, 5);
+        LocalDate date = LocalDate.of(2026, 9, 14);
+        Enrollment first = Manager.enrollEmployee(anna.getEmployeeId(), java.getCourseId(), date);
+        Manager.completeEnrollment(first.getEnrollmentId(), date.plusDays(30), 4);
+        Enrollment second = Manager.enrollEmployee(anna.getEmployeeId(), java.getCourseId(), date.plusDays(40));
+        Manager.completeEnrollment(second.getEnrollmentId(), date.plusDays(70), 9);
+        Manager.enrollEmployee(anna.getEmployeeId(), scrum.getCourseId(), date.plusDays(70));
+        Enrollment pauJava = Manager.enrollEmployee(pau.getEmployeeId(), java.getCourseId(), date);
+        Manager.completeEnrollment(pauJava.getEnrollmentId(), date.plusDays(30), 6);
 
         statistics().clear(); // només comptem les consultes de cada test
     }
@@ -121,11 +130,11 @@ class QueryTest extends DatabaseTestBase {
     class OtherQueries {
 
         @Test
-        @DisplayName("findEmployeesByContactType no repeteix empleats amb dos contactes del mateix tipus (DISTINCT)")
-        void employeesByContactType() {
-            assertEquals(List.of("Anna Roig", "Laia Puig"), names(Manager.findEmployeesByContactType("EMAIL")));
-            assertEquals(List.of("Pau Mas"), names(Manager.findEmployeesByContactType("PHONE")));
-            assertTrue(Manager.findEmployeesByContactType("FAX").isEmpty());
+        @DisplayName("findEmployeesWhoPassed no repeteix qui ha fet el curs dues vegades (DISTINCT) ni inclou suspesos")
+        void employeesWhoPassed() {
+            // L'Anna té dues inscripcions a Java 21 (4 i 9): només la de 9 compta i surt un cop
+            assertEquals(List.of("Anna Roig", "Pau Mas"), names(Manager.findEmployeesWhoPassed("Java 21")));
+            assertTrue(Manager.findEmployeesWhoPassed("Scrum").isEmpty(), "La inscripció a Scrum encara és activa");
         }
 
         @Test
@@ -206,21 +215,23 @@ class QueryTest extends DatabaseTestBase {
         }
 
         @Test
-        @DisplayName("getEmployeeWithContactsAndProjects carrega les dues col·leccions sense duplicats")
+        @DisplayName("getEmployeeWithEnrollmentsAndProjects carrega les dues col·leccions (i els cursos) sense duplicats")
         void twoCollections() {
-            Employee e = Manager.getEmployeeWithContactsAndProjects(anna.getEmployeeId());
+            Employee e = Manager.getEmployeeWithEnrollmentsAndProjects(anna.getEmployeeId());
 
-            assertTrue(Hibernate.isInitialized(e.getContacts()));
+            assertTrue(Hibernate.isInitialized(e.getEnrollments()));
             assertTrue(Hibernate.isInitialized(e.getProjects()));
-            assertEquals(2, e.getContacts().size());
+            assertEquals(3, e.getEnrollments().size());
             assertEquals(2, e.getProjects().size());
+            assertTrue(e.getEnrollments().stream().allMatch(en -> Hibernate.isInitialized(en.getCourse())),
+                "El JOIN FETCH en.course carrega també el curs de cada inscripció");
             assertEquals(2, statistics().getPrepareStatementCount(), "Dues consultes, no un producte cartesià");
         }
 
         @Test
-        @DisplayName("getEmployeeWithContactsAndProjects d'un id inexistent retorna null")
+        @DisplayName("getEmployeeWithEnrollmentsAndProjects d'un id inexistent retorna null")
         void twoCollectionsNotFound() {
-            assertNull(Manager.getEmployeeWithContactsAndProjects(9999L));
+            assertNull(Manager.getEmployeeWithEnrollmentsAndProjects(9999L));
         }
     }
 }

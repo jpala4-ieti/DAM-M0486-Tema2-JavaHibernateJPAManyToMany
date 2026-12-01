@@ -2,23 +2,17 @@
 title: Esquema de la BD - Hibernate JPA Many To Many
 ---
 erDiagram
-    employees ||--o{ contacts : "té (1:N)"
-    employees ||--o{ employee_project : "participa (N:M)"
-    projects ||--o{ employee_project : "té assignats (N:M)"
+    direction TB
+    employees ||--o{ employee_project : "@ManyToMany"
+    employees ||--o{ enrollments : "entitat d'associació"
+    employee_project }o--|| projects : "@ManyToMany"
+    enrollments }o--|| courses : "entitat d'associació"
 
     employees {
         integer employeeId PK "autoincrement"
         varchar(100) firstName "NOT NULL"
         varchar(100) lastName "NOT NULL"
         integer salary
-    }
-
-    contacts {
-        integer contactId PK "autoincrement"
-        varchar(50) contactType "NOT NULL"
-        varchar(255) contact_value "NOT NULL"
-        varchar(255) description
-        bigint employee_id FK "NOT NULL -> employees"
     }
 
     projects {
@@ -29,6 +23,23 @@ erDiagram
     }
 
     employee_project {
-        bigint employee_id PK, FK "-> employees"
-        bigint project_id PK, FK "-> projects"
+        bigint employee_id PK, FK "taula pont: només les dues FK"
+        bigint project_id PK, FK "la gestiona Hibernate (@JoinTable)"
+    }
+
+    courses {
+        integer courseId PK "autoincrement"
+        varchar(100) title UK "NOT NULL"
+        integer hours "NOT NULL"
+        integer maxSeats "NOT NULL"
+    }
+
+    enrollments {
+        integer enrollmentId PK "entitat d'associació: clau pròpia"
+        bigint employee_id FK "NOT NULL -> employees"
+        bigint course_id FK "NOT NULL -> courses"
+        date enrollmentDate "NOT NULL"
+        date completionDate "null fins que s'acaba"
+        integer grade "null fins que s'acaba"
+        boolean active "NOT NULL"
     }
